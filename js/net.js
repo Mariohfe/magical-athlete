@@ -1,8 +1,13 @@
-// 搞怪運動會 Magical Athlete — WebRTC P2P Multiplayer (PeerJS)
-// Zero-backend multiplayer for GitHub Pages + QR Code scanning
+// 搞怪運動會 Magical Athlete — Zero-Backend Multiplayer via MQTT over TLS WebSocket
+// Works reliably across mobile 4G/5G CGNAT, Wi-Fi, iOS Safari, Android Chrome, and GitHub Pages!
 
 (function () {
-  const ROOM_PREFIX = 'ma25-room-';
+  const BROKERS = [
+    { name: 'EMQX',   url: 'wss://broker.emqx.io:8084/mqtt' },
+    { name: 'HiveMQ', url: 'wss://broker.hivemq.com:8884/mqtt' }
+  ];
+
+  const TOPIC_ROOT = 'ma25/v2/';
 
   function generateRoomCode() {
     const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -22,12 +27,15 @@
       this.onStatus = onStatus || (() => {});
       this.onError = onError || (() => {});
 
-      this.peer = null;
-      this.role = null; // 'host' | 'client' | 'local'
+      this.client = null;
+      this.role = null;       // 'host' | 'client'
       this.roomCode = null;
+      this.brokerIdx = 0;
       this.myId = this.loadOrCreatePlayerId();
-      this.connections = new Map(); // host: playerId -> DataConnection
-      this.hostConn = null;         // client: DataConnection to host
+      this.knownClients = new Set(); // host: set of client playerIds
+      this.retryTimer = null;
+      this.lastGetStateFn = null;
+      this._visHandler = null;
     }
 
     loadOrCreatePlayerId() {
@@ -40,216 +48,254 @@
     }
 
     destroy() {
-      if (this.hostConn) {
-        try { this.hostConn.close(); } catch (_) {}
-        this.hostConn = null;
+      if (this.retryTimer) {
+        clearInterval(this.retryTimer);
+        this.retryTimer = null;
       }
-      this.connections.forEach(c => { try { c.close(); } catch (_) {} });
-      this.connections.clear();
-      if (this.peer) {
-        try { this.peer.destroy(); } catch (_) {}
-        this.peer = null;
+      if (this._visHandler) {
+        document.removeEventListener('visibilitychange', this._visHandler);
+        this._visHandler = null;
       }
+      if (this.client) {
+        try { this.client.end(true); } catch (_) {}
+        this.client = null;
+      }
+      this.knownClients.clear();
       this.role = null;
       this.roomCode = null;
+      this.lastGetStateFn = null;
     }
 
-    createHostRoom(customCode) {
+    connectBroker(startIdx = 0) {
       return new Promise((resolve, reject) => {
-        if (typeof Peer === 'undefined') {
-          reject(new Error('PeerJS 載入失敗，請檢查網絡連線'));
+        if (typeof mqtt === 'undefined') {
+          reject(new Error('連線元件載入失敗，請重新整理頁面'));
           return;
         }
-        this.destroy();
-        const code = (customCode || generateRoomCode()).toUpperCase();
-        const peerId = ROOM_PREFIX + code;
-        this.role = 'host';
-        this.roomCode = code;
-        this.onStatus('正在建立多人房間...');
 
-        const peer = new Peer(peerId, {
-          debug: 1,
-          config: {
-            iceServers: [
-              { urls: 'stun:stun.l.google.com:19302' },
-              { urls: 'stun:stun1.l.google.com:19302' },
-              { urls: 'stun:global.stun.twilio.com:3478' }
-            ]
+        const tryIdx = (idx) => {
+          if (idx >= BROKERS.length) {
+            reject(new Error('所有公開連線節點皆無法連線，請檢查手機網絡'));
+            return;
           }
-        });
-        this.peer = peer;
+          const broker = BROKERS[idx];
+          this.onStatus(`正在連接伺服器 (${broker.name})...`);
 
-        let settled = false;
-        const timeout = setTimeout(() => {
-          if (!settled) {
-            settled = true;
-            reject(new Error('建立房間逾時，請再試一次'));
-          }
-        }, 12000);
+          const clientId = 'ma25_' + this.myId + '_' + Math.random().toString(36).slice(2, 6);
+          const c = mqtt.connect(broker.url, {
+            clientId,
+            clean: true,
+            connectTimeout: 7000,
+            reconnectPeriod: 2500,
+            keepalive: 25
+          });
 
-        peer.on('open', () => {
-          if (!settled) {
-            settled = true;
-            clearTimeout(timeout);
-            this.onStatus(`房間 ${code} 已就緒！掃描 QR Code 即可加入`);
-            resolve(code);
-          }
-        });
+          let settled = false;
+          const timer = setTimeout(() => {
+            if (!settled) {
+              settled = true;
+              try { c.end(true); } catch (_) {}
+              tryIdx(idx + 1);
+            }
+          }, 7500);
 
-        peer.on('connection', conn => {
-          conn.on('data', msg => {
-            if (!msg || typeof msg !== 'object') return;
-            if (msg.type === 'HELLO') {
-              const pid = msg.playerId || conn.peer;
-              conn._playerId = pid;
-              this.connections.set(pid, conn);
-              this.onClientJoin({ id: pid, name: msg.name, color: msg.color });
-            } else if (msg.type === 'ACTION') {
-              const pid = conn._playerId || msg.playerId;
-              this.onClientAction(pid, msg.action);
+          c.on('connect', () => {
+            if (!settled) {
+              settled = true;
+              clearTimeout(timer);
+              this.brokerIdx = idx;
+              this.client = c;
+              resolve(c);
             }
           });
 
-          conn.on('close', () => {
-            if (conn._playerId) {
-              this.connections.delete(conn._playerId);
-              this.onClientLeave(conn._playerId);
+          c.on('error', () => {
+            if (!settled) {
+              settled = true;
+              clearTimeout(timer);
+              try { c.end(true); } catch (_) {}
+              tryIdx(idx + 1);
             }
           });
+        };
 
-          conn.on('error', () => {
-            if (conn._playerId) {
-              this.connections.delete(conn._playerId);
-              this.onClientLeave(conn._playerId);
-            }
-          });
-        });
-
-        peer.on('error', err => {
-          if (!settled) {
-            settled = true;
-            clearTimeout(timeout);
-            if (err.type === 'unavailable-id') {
-              // Retry with a new code
-              this.createHostRoom().then(resolve).catch(reject);
-            } else {
-              reject(new Error('連線錯誤：' + (err.message || err.type)));
-            }
-          } else {
-            this.onError('網絡警告：' + (err.message || err.type));
-          }
-        });
+        tryIdx(startIdx);
       });
     }
 
-    joinRoom(code, playerName, playerColor) {
+    topicIn(code) { return `${TOPIC_ROOT}${code}/in`; }
+    topicOut(code, pid) { return `${TOPIC_ROOT}${code}/out/${pid}`; }
+
+    async createHostRoom(customCode) {
+      this.destroy();
+      const code = (customCode || generateRoomCode()).toUpperCase();
+      this.role = 'host';
+      this.roomCode = code;
+
+      const c = await this.connectBroker(0);
+      const inTopic = this.topicIn(code);
+
+      c.subscribe(inTopic, { qos: 0 });
+      c.on('reconnect', () => {
+        c.subscribe(inTopic, { qos: 0 });
+        if (this.lastGetStateFn) this.broadcastState(this.lastGetStateFn);
+      });
+
+      c.on('message', (topic, payload) => {
+        if (topic !== inTopic) return;
+        let msg;
+        try { msg = JSON.parse(payload.toString()); } catch (_) { return; }
+        if (!msg || typeof msg !== 'object') return;
+
+        if (msg.type === 'HELLO' && msg.playerId) {
+          this.knownClients.add(msg.playerId);
+          this.onClientJoin({ id: msg.playerId, name: msg.name, color: msg.color });
+          // Immediately send current state directly to this client
+          if (this.lastGetStateFn) {
+            this.sendStateToClient(msg.playerId, this.lastGetStateFn(msg.playerId));
+          }
+        } else if (msg.type === 'SYNC_REQ' && msg.playerId) {
+          this.knownClients.add(msg.playerId);
+          if (this.lastGetStateFn) {
+            this.sendStateToClient(msg.playerId, this.lastGetStateFn(msg.playerId));
+          }
+        } else if (msg.type === 'ACTION' && msg.playerId) {
+          this.knownClients.add(msg.playerId);
+          this.onClientAction(msg.playerId, msg.action);
+        } else if (msg.type === 'LEAVE' && msg.playerId) {
+          this.knownClients.delete(msg.playerId);
+          this.onClientLeave(msg.playerId);
+        }
+      });
+
+      this._visHandler = () => {
+        if (document.visibilityState === 'visible' && this.client && this.lastGetStateFn) {
+          this.broadcastState(this.lastGetStateFn);
+        }
+      };
+      document.addEventListener('visibilitychange', this._visHandler);
+
+      this.onStatus(`房間 ${code} 已就緒！朋友掃 QR Code 即可秒連`);
+      return code;
+    }
+
+    async joinRoom(code, playerName, playerColor, preferredBrokerIdx = 0) {
+      this.destroy();
+      const cleanCode = code.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+      if (!cleanCode) {
+        throw new Error('請輸入有效的 4 位房號');
+      }
+      this.role = 'client';
+      this.roomCode = cleanCode;
+
+      const c = await this.connectBroker(preferredBrokerIdx);
+      const inTopic = this.topicIn(cleanCode);
+      const myOutTopic = this.topicOut(cleanCode, this.myId);
+
+      const helloPayload = JSON.stringify({
+        type: 'HELLO',
+        playerId: this.myId,
+        name: playerName,
+        color: playerColor
+      });
+
       return new Promise((resolve, reject) => {
-        if (typeof Peer === 'undefined') {
-          reject(new Error('PeerJS 載入失敗，請檢查網絡連線'));
-          return;
-        }
-        this.destroy();
-        const cleanCode = code.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
-        if (!cleanCode) {
-          reject(new Error('請輸入有效的 4 位房號'));
-          return;
-        }
-        this.role = 'client';
-        this.roomCode = cleanCode;
-        this.onStatus(`正在連線至房間 ${cleanCode}...`);
+        let joined = false;
+        let attempts = 0;
 
-        const peer = new Peer({
-          debug: 1,
-          config: {
-            iceServers: [
-              { urls: 'stun:stun.l.google.com:19302' },
-              { urls: 'stun:stun1.l.google.com:19302' },
-              { urls: 'stun:global.stun.twilio.com:3478' }
-            ]
+        const sendHello = () => {
+          if (this.client && this.client.connected) {
+            this.client.publish(inTopic, helloPayload, { qos: 0 });
           }
+        };
+
+        c.subscribe(myOutTopic, { qos: 0 }, () => {
+          sendHello();
         });
-        this.peer = peer;
 
-        let settled = false;
-        const timeout = setTimeout(() => {
-          if (!settled) {
-            settled = true;
-            reject(new Error('找不到房間或連線逾時，請確認房號是否正確且房主在線上'));
+        // Retry HELLO every 1.5s until host replies (up to 15s)
+        this.retryTimer = setInterval(() => {
+          if (joined) {
+            clearInterval(this.retryTimer);
+            this.retryTimer = null;
+            return;
           }
-        }, 12000);
+          attempts++;
+          if (attempts >= 10) {
+            clearInterval(this.retryTimer);
+            this.retryTimer = null;
+            reject(new Error('找不到此房間，請確認房主頁面保持開啟且房號正確'));
+            return;
+          }
+          sendHello();
+        }, 1500);
 
-        peer.on('open', () => {
-          const conn = peer.connect(ROOM_PREFIX + cleanCode, { reliable: true });
-          this.hostConn = conn;
-
-          conn.on('open', () => {
-            conn.send({
-              type: 'HELLO',
-              playerId: this.myId,
-              name: playerName,
-              color: playerColor
-            });
-            if (!settled) {
-              settled = true;
-              clearTimeout(timeout);
-              this.onStatus(`已加入房間 ${cleanCode}！`);
+        c.on('message', (topic, payload) => {
+          if (topic !== myOutTopic) return;
+          let msg;
+          try { msg = JSON.parse(payload.toString()); } catch (_) { return; }
+          if (msg && msg.type === 'STATE' && msg.state) {
+            if (!joined) {
+              joined = true;
+              if (this.retryTimer) {
+                clearInterval(this.retryTimer);
+                this.retryTimer = null;
+              }
+              this.onStatus(`已成功加入房間 ${cleanCode}！`);
               resolve(cleanCode);
             }
-          });
-
-          conn.on('data', msg => {
-            if (!msg || typeof msg !== 'object') return;
-            if (msg.type === 'STATE') {
-              this.onState(msg.state);
-            }
-          });
-
-          conn.on('close', () => {
-            this.onError('與房主的連線已中斷（可重新整理頁面嘗試重連）');
-          });
-
-          conn.on('error', err => {
-            if (!settled) {
-              settled = true;
-              clearTimeout(timeout);
-              reject(new Error('無法連接房間：' + (err.message || err.type)));
-            }
-          });
-        });
-
-        peer.on('error', err => {
-          if (!settled) {
-            settled = true;
-            clearTimeout(timeout);
-            reject(new Error('連線失敗：' + (err.type === 'peer-unavailable' ? '找不到此房號' : err.message || err.type)));
-          } else {
-            this.onError('連線異常：' + (err.message || err.type));
+            this.onState(msg.state);
           }
         });
+
+        c.on('reconnect', () => {
+          c.subscribe(myOutTopic, { qos: 0 }, () => {
+            c.publish(inTopic, JSON.stringify({ type: 'SYNC_REQ', playerId: this.myId }), { qos: 0 });
+          });
+        });
+
+        this._visHandler = () => {
+          if (document.visibilityState === 'visible' && this.client && this.client.connected) {
+            this.client.publish(inTopic, JSON.stringify({ type: 'SYNC_REQ', playerId: this.myId }), { qos: 0 });
+          }
+        };
+        document.addEventListener('visibilitychange', this._visHandler);
       });
+    }
+
+    sendStateToClient(pid, stateObj) {
+      if (this.role !== 'host' || !this.client || !this.client.connected) return;
+      try {
+        this.client.publish(
+          this.topicOut(this.roomCode, pid),
+          JSON.stringify({ type: 'STATE', state: stateObj }),
+          { qos: 0 }
+        );
+      } catch (_) {}
     }
 
     broadcastState(getStateForPlayerFn) {
       if (this.role !== 'host') return;
-      this.connections.forEach((conn, pid) => {
-        if (conn.open) {
-          try {
-            conn.send({ type: 'STATE', state: getStateForPlayerFn(pid) });
-          } catch (_) {}
-        }
+      this.lastGetStateFn = getStateForPlayerFn;
+      this.knownClients.forEach(pid => {
+        this.sendStateToClient(pid, getStateForPlayerFn(pid));
       });
     }
 
     sendAction(action) {
-      if (this.role === 'client' && this.hostConn && this.hostConn.open) {
-        this.hostConn.send({ type: 'ACTION', playerId: this.myId, action });
+      if (this.role === 'client' && this.client && this.client.connected) {
+        this.client.publish(
+          this.topicIn(this.roomCode),
+          JSON.stringify({ type: 'ACTION', playerId: this.myId, action }),
+          { qos: 0 }
+        );
       }
     }
 
     getJoinUrl() {
       if (!this.roomCode) return window.location.href;
       const base = window.location.origin + window.location.pathname;
-      return `${base}?room=${encodeURIComponent(this.roomCode)}`;
+      return `${base}?room=${encodeURIComponent(this.roomCode)}&b=${this.brokerIdx}`;
     }
   }
 

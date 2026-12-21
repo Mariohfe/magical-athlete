@@ -9,6 +9,7 @@
 
   const urlParams = new URLSearchParams(window.location.search);
   const inviteRoomCode = (urlParams.get('room') || '').trim().toUpperCase();
+  const inviteBrokerIdx = parseInt(urlParams.get('b') || '0', 10) || 0;
 
   let engine = null;
   let net = null;
@@ -164,6 +165,7 @@
       mode = 'host';
       myPlayerId = net.myId;
       setupHostEngine();
+      net.lastGetStateFn = (pid) => engine.getStateForPlayer(pid);
       engine.state.mode = 'online';
       engine.state.roomCode = code;
       engine.addPlayer({ id: myPlayerId, name, color, isAI: false, isHost: true });
@@ -175,7 +177,7 @@
     }
   }
 
-  async function joinOnlineRoom(roomCode, name, color) {
+  async function joinOnlineRoom(roomCode, name, color, brokerIdx = 0) {
     saveProfile(name, color);
     net = new window.NetworkManager({
       onState: (state) => {
@@ -188,17 +190,18 @@
     });
 
     try {
-      showToast(`正在連線至房間 ${roomCode}...`);
-      await net.joinRoom(roomCode, name, color);
       mode = 'client';
       myPlayerId = net.myId;
+      showToast(`正在連線至房間 ${roomCode}...`);
+      await net.joinRoom(roomCode, name, color, brokerIdx);
       btnShowQr.style.display = 'inline-block';
-      // Remove ?room= query cleanly without reload
       render();
     } catch (err) {
+      mode = 'home';
       showToast('❌ ' + err.message);
       net.destroy();
       net = null;
+      render();
     }
   }
 
@@ -293,7 +296,7 @@
       bindProfilePickers();
       $('#btn-direct-join').onclick = () => {
         const name = $('#inp-name').value.trim() || '挑戰者';
-        joinOnlineRoom(inviteRoomCode, name, savedColor);
+        joinOnlineRoom(inviteRoomCode, name, savedColor, inviteBrokerIdx);
       };
       $('#btn-cancel-invite').onclick = () => {
         window.history.replaceState({}, '', window.location.pathname);
