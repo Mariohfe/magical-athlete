@@ -108,6 +108,17 @@
       this.emit();
     }
 
+    renamePlayer(playerId, newName) {
+      if (this.state.phase !== 'LOBBY') return false;
+      const clean = (newName || '').trim().slice(0, 12);
+      if (!clean) return false;
+      const p = this.state.players.find(pl => pl.id === playerId);
+      if (!p) return false;
+      p.name = clean;
+      this.emit();
+      return true;
+    }
+
     setPlayerConnection(playerId, connected) {
       const p = this.state.players.find(pl => pl.id === playerId);
       if (p) {

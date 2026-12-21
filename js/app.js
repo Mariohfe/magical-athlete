@@ -382,7 +382,9 @@
     const isHost = isHostUser();
     const joinUrl = net ? net.getJoinUrl() : '';
 
-    const playersHtml = st.players.map(p => `
+    const playersHtml = st.players.map(p => {
+      const canRename = isHost && (p.isAI || mode === 'local');
+      return `
       <div class="player-row">
         <div class="player-left">
           <span class="avatar-circle" style="background:${p.color};">${escapeHtml(p.name[0])}</span>
@@ -392,9 +394,13 @@
           ${p.isAI ? '<span class="badge badge-ai">AI 電腦</span>' : ''}
           ${!p.connected && !p.isAI ? '<span class="badge" style="background:#FFCDD2;">離線</span>' : ''}
         </div>
-        ${isHost && !p.isHost ? `<button class="btn btn-sm" data-kick="${p.id}">✕</button>` : ''}
+        <div style="display:flex;gap:6px;align-items:center;">
+          ${canRename ? `<button class="btn btn-yellow btn-sm" data-rename="${p.id}" title="改名">✏️</button>` : ''}
+          ${isHost && !p.isHost ? `<button class="btn btn-sm" data-kick="${p.id}" title="移除">✕</button>` : ''}
+        </div>
       </div>
-    `).join('');
+    `;
+    }).join('');
 
     appEl.innerHTML = `
       ${mode === 'host' ? `
@@ -445,6 +451,35 @@
     }
 
     if (isHost) {
+      document.querySelectorAll('[data-rename]').forEach(btn => {
+        btn.onclick = () => {
+          const target = st.players.find(pl => pl.id === btn.dataset.rename);
+          if (!target) return;
+          openModal(`✏️ 修改「${escapeHtml(target.name)}」的名字`, `
+            <input class="input" id="inp-rename" value="${escapeHtml(target.name)}" maxlength="12" placeholder="輸入新名字（最多 12 字）" />
+            <div style="display:flex;gap:8px;margin-top:12px;">
+              <button class="btn btn-green" id="btn-confirm-rename" style="flex:1;">✅ 確認改名</button>
+              <button class="btn" id="btn-cancel-rename">取消</button>
+            </div>
+          `);
+          const inp = $('#inp-rename');
+          inp.focus();
+          inp.select();
+          const submit = () => {
+            const val = inp.value.trim();
+            if (!val) {
+              showToast('名字不能為空！');
+              return;
+            }
+            engine.renamePlayer(target.id, val);
+            closeModal();
+            showToast(`✅ 已改名為「${val}」！`);
+          };
+          $('#btn-confirm-rename').onclick = submit;
+          $('#btn-cancel-rename').onclick = closeModal;
+          inp.onkeydown = (e) => { if (e.key === 'Enter') submit(); };
+        };
+      });
       document.querySelectorAll('[data-kick]').forEach(btn => {
         btn.onclick = () => engine.removePlayer(btn.dataset.kick);
       });
