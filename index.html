@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>搞怪運動會 Magical Athlete — 多人 QR Code 聯機版</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🏃</text></svg>" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@600;700&family=Noto+Sans+TC:wght@500;700;900&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="css/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand" id="btn-home-brand" title="回到首頁">
+      <span style="font-size:1.55rem;">🏃‍♂️</span>
+      <div>
+        <div class="brand-title">搞怪運動會</div>
+        <div class="brand-sub">MAGICAL ATHLETE</div>
+      </div>
+    </div>
+    <div class="topbar-actions">
+      <button class="icon-btn" id="btn-show-qr" style="display:none;">📱 QR Code</button>
+      <button class="icon-btn" id="btn-codex">📖 圖鑑</button>
+      <button class="icon-btn" id="btn-rules">❓ 規則</button>
+      <button class="icon-btn" id="btn-mute">🔊</button>
+    </div>
+  </header>
+
+  <main class="container" id="app"></main>
+
+  <div id="modal-root" class="modal-backdrop hidden"></div>
+  <div id="toast-root" class="toast hidden"></div>
+
+  <!-- Zero-Backend WebRTC P2P + QR Code Libraries -->
+  <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/qrcodejs@1.0.0/qrcode.min.js"></script>
+
+  <!-- Game Modules -->
+  <script src="js/racers.js"></script>
+  <script src="js/sfx.js"></script>
+  <script src="js/engine.js"></script>
+  <script src="js/net.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
