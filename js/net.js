@@ -375,7 +375,17 @@
       if (!this.roomCode || !this.client || !this.client.connected) return false;
       this.client.publish(
         this.topicEmote(this.roomCode),
-        JSON.stringify({ emoji, senderName, ts: Date.now() }),
+        JSON.stringify({ kind: 'emote', emoji, senderName, ts: Date.now() }),
+        { qos: 0 }
+      );
+      return true;
+    }
+
+    sendTeamSignal(teamId, senderName, text) {
+      if (!this.roomCode || !this.client || !this.client.connected) return false;
+      this.client.publish(
+        this.topicEmote(this.roomCode),
+        JSON.stringify({ kind: 'team_signal', teamId, senderName, text, emoji: '📡', ts: Date.now() }),
         { qos: 0 }
       );
       return true;

@@ -101,3 +101,22 @@ window.MA_TRACK_PRESETS = {
 window.MA_AVATAR_COLORS = [
   '#E53935', '#1E88E5', '#43A047', '#FB8C00', '#8E24AA', '#00ACC1'
 ];
+
+window.MA_TEAMS = {
+  A: { id: 'A', defaultName: '紅隊', badge: '🔴', color: '#E53935', soft: '#FFEBEE' },
+  B: { id: 'B', defaultName: '藍隊', badge: '🔵', color: '#1E88E5', soft: '#E3F2FD' },
+  C: { id: 'C', defaultName: '綠隊', badge: '🟢', color: '#43A047', soft: '#E8F5E9' }
+};
+
+window.MA_FUNNY_TEAM_NAMES = [
+  '🍌 香蕉滑倒隊', '🚀 火箭爆衝團', '👶 巨嬰護衛隊',
+  '👄 大嘴吃貨團', '🐰 午睡兔聯盟', '🎩 魔術改命隊',
+  '🐴 半人馬飛踢團', '🐛 跟屁蹭分隊', '🪨 推石頭聯盟'
+];
+
+window.MA_TEAM_SIGNALS = [
+  '🚀 我衝第一！',
+  '🍌 我負責搞對手！',
+  '🐟 等我搭便車！',
+  '🛡️ 幫我擋住領先者！'
+];

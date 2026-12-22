@@ -93,20 +93,68 @@
   // --- FLOATING EMOTES (#4) ---
   const EMOTE_LIST = ['😂', '🍌', '💀', '🔥', '😱', '👏'];
 
+  let lastTrailMap = new Map();
+
+  function getActiveTeamIdsFromState(st) {
+    if (!st || st.teamMode === 'free') return [];
+    return st.teamMode === '2v2v2' ? ['A', 'B', 'C'] : ['A', 'B'];
+  }
+
+  function getTeamStandings(st) {
+    const tids = getActiveTeamIdsFromState(st);
+    return tids.map(tid => {
+      const team = st.teams[tid];
+      const members = st.players.filter(p => p.teamId === tid);
+      const memberScore = members.reduce((s, p) => s + p.score, 0);
+      const bonus = team ? (team.bonusPts || 0) : 0;
+      return { tid, team, members, total: memberScore + bonus, bonus };
+    }).sort((a, b) => b.total - a.total);
+  }
+
+  function renderTeamVsBarHtml(st) {
+    if (!st || st.teamMode === 'free') return '';
+    const standings = getTeamStandings(st);
+    return `
+      <div class="team-vs-bar">
+        ${standings.map(s => `
+          <div class="team-vs-card" style="background:${s.team.soft};border-color:${s.team.color};">
+            <div class="team-vs-top">
+              <span>${s.team.badge} ${escapeHtml(s.team.name)}</span>
+              <span class="team-vs-score" style="color:${s.team.color};">${s.total}分</span>
+            </div>
+            <div style="font-size:0.74rem;font-weight:700;color:#444;">
+              ${s.members.map(m => `${escapeHtml(m.name)}(${m.score})`).join(' · ')}
+              ${s.bonus > 0 ? ` <span style="color:var(--red);">🔥+${s.bonus}</span>` : ''}
+            </div>
+          </div>
+        `).join('')}
+      </div>
+    `;
+  }
+
   function renderEmoteDock() {
     if (mode === 'home' || !viewState) {
       emoteDock.classList.add('hidden');
       return;
     }
+    const me = viewState.players.find(p => p.id === myPlayerId);
+    const inTeam = viewState.teamMode !== 'free' && me && me.teamId;
+
     emoteDock.classList.remove('hidden');
     emoteDock.innerHTML = `
       ${emoteTrayOpen ? `
         <div class="emote-tray">
           ${EMOTE_LIST.map(em => `<button class="emote-btn" data-send-emote="${em}">${em}</button>`).join('')}
         </div>
+        ${inTeam ? `
+          <div class="emote-tray" style="flex-wrap:wrap;max-width:260px;border-radius:14px;justify-content:center;">
+            <div style="width:100%;font-size:0.68rem;font-weight:900;text-align:center;color:var(--blue);">📡 隊內私密暗號（僅隊友可見）</div>
+            ${window.MA_TEAM_SIGNALS.map(sig => `<button class="btn btn-sm" style="padding:3px 7px;font-size:0.72rem;" data-team-sig="${escapeHtml(sig)}">${sig}</button>`).join('')}
+          </div>
+        ` : ''}
       ` : ''}
       <button class="btn btn-yellow btn-sm" id="btn-toggle-emote" style="border-radius:999px;padding:7px 12px;">
-        ${emoteTrayOpen ? '✕' : '😄 表情'}
+        ${emoteTrayOpen ? '✕' : (inTeam ? '😄 表情/暗號' : '😄 表情')}
       </button>
     `;
     $('#btn-toggle-emote').onclick = () => {
@@ -116,12 +164,24 @@
     emoteDock.querySelectorAll('[data-send-emote]').forEach(btn => {
       btn.onclick = () => {
         const emoji = btn.dataset.sendEmote;
-        const me = viewState.players.find(p => p.id === myPlayerId);
         const senderName = me ? me.name : (savedName || '玩家');
         if (net && (mode === 'host' || mode === 'client')) {
           net.sendEmote(emoji, senderName);
         } else {
-          spawnFloatingEmote({ emoji, senderName });
+          spawnFloatingEmote({ kind: 'emote', emoji, senderName });
+        }
+        emoteTrayOpen = false;
+        renderEmoteDock();
+      };
+    });
+    emoteDock.querySelectorAll('[data-team-sig]').forEach(btn => {
+      btn.onclick = () => {
+        const text = btn.dataset.teamSig;
+        const senderName = me ? me.name : (savedName || '玩家');
+        if (net && (mode === 'host' || mode === 'client')) {
+          net.sendTeamSignal(me.teamId, senderName, text);
+        } else {
+          spawnFloatingEmote({ kind: 'team_signal', teamId: me.teamId, senderName, text });
         }
         emoteTrayOpen = false;
         renderEmoteDock();
@@ -129,19 +189,31 @@
     });
   }
 
-  function spawnFloatingEmote({ emoji, senderName }) {
+  function spawnFloatingEmote(msg) {
+    if (msg.kind === 'team_signal') {
+      const me = viewState && viewState.players.find(p => p.id === myPlayerId);
+      if (!me || me.teamId !== msg.teamId) return; // Private to teammates!
+      window.MA_SFX.emote();
+      const b = document.createElement('div');
+      b.className = 'comic-banner kind-team';
+      b.textContent = `📡 [隊友 ${msg.senderName}] ${msg.text}`;
+      comicLayer.appendChild(b);
+      setTimeout(() => b.remove(), 2400);
+      return;
+    }
     window.MA_SFX.emote();
     const el = document.createElement('div');
     el.className = 'emote-float';
     el.style.left = (12 + Math.random() * 68) + '%';
-    el.innerHTML = `<span style="font-size:1.45rem;">${emoji}</span><span>${escapeHtml(senderName || '')}</span>`;
+    el.innerHTML = `<span style="font-size:1.45rem;">${msg.emoji}</span><span>${escapeHtml(msg.senderName || '')}</span>`;
     emoteLayer.appendChild(el);
     setTimeout(() => el.remove(), 2700);
   }
 
-  // --- COMIC POPUP BANNERS & HOP ANIMATIONS (#2) ---
+  // --- COMIC POPUP BANNERS, HOP & TRAIL ANIMATIONS (#1.6, #2) ---
   function processNewEvents(st) {
     hoppedRacerKeys = new Set();
+    lastTrailMap = new Map();
     shouldShakeBoard = false;
     if (!st || !Array.isArray(st.recentEvents)) return;
 
@@ -158,6 +230,15 @@
     fresh.forEach(ev => {
       if (ev.kind === 'move' && ev.racerKey) {
         hoppedRacerKeys.add(ev.racerKey);
+        if (typeof ev.fromPos === 'number' && typeof ev.toPos === 'number' && ev.fromPos !== ev.toPos) {
+          const pl = st.players.find(p => p.id === ev.playerId);
+          const col = pl ? pl.color : '#FFD600';
+          const lo = Math.min(ev.fromPos, ev.toPos);
+          const hi = Math.max(ev.fromPos, ev.toPos);
+          for (let s = lo; s <= hi; s++) {
+            if (s > 0) lastTrailMap.set(s, col);
+          }
+        }
       }
       if (ev.kind === 'trip' || ev.kind === 'eliminate') {
         shouldShakeBoard = true;
@@ -661,18 +742,30 @@
   }
 
   // =========================================================
-  // 2. LOBBY (QR Code + Bot Rename + Custom Tracks + 2P Double Mode)
+  // 2. LOBBY (QR Code + Team Modes 2v2/2v2v2/3v3 + Randomize + Rename)
   // =========================================================
   function renderLobby() {
     const st = viewState;
     const isHost = isHostUser();
     const joinUrl = net ? net.getJoinUrl() : '';
     const presetInfo = window.MA_TRACK_PRESETS[st.trackPreset] || window.MA_TRACK_PRESETS.standard;
+    const activeTids = getActiveTeamIdsFromState(st);
 
     const playersHtml = st.players.map(p => {
       const canRename = isHost && (p.isAI || mode === 'local');
+      const canPickTeam = activeTids.length > 0 && (isHost || p.id === myPlayerId);
+      const teamChipsHtml = canPickTeam ? activeTids.map(tid => {
+        const t = st.teams[tid];
+        const active = p.teamId === tid;
+        return `<button class="team-chip-btn ${active ? 'active' : ''}"
+                  style="${active ? `background:${t.color};` : ''}"
+                  data-set-team="${p.id}|${tid}">${t.badge}</button>`;
+      }).join('') : (p.teamId && st.teams[p.teamId]
+        ? `<span class="badge" style="background:${st.teams[p.teamId].color};color:#fff;">${st.teams[p.teamId].badge} ${escapeHtml(st.teams[p.teamId].name)}</span>`
+        : '');
+
       return `
-      <div class="player-row">
+      <div class="player-row" style="${p.teamId && st.teams[p.teamId] ? `border-left:8px solid ${st.teams[p.teamId].color};` : ''}">
         <div class="player-left">
           <span class="avatar-circle" style="background:${p.color};">${escapeHtml(p.name[0])}</span>
           <span>${escapeHtml(p.name)}</span>
@@ -681,13 +774,34 @@
           ${p.isAI ? '<span class="badge badge-ai">AI 電腦</span>' : ''}
           ${!p.connected && !p.isAI ? '<span class="badge" style="background:#FFCDD2;">離線</span>' : ''}
         </div>
-        <div style="display:flex;gap:6px;align-items:center;">
+        <div style="display:flex;gap:5px;align-items:center;flex-wrap:wrap;justify-content:flex-end;">
+          ${teamChipsHtml}
           ${canRename ? `<button class="btn btn-yellow btn-sm" data-rename="${p.id}" title="改名">✏️</button>` : ''}
           ${isHost && !p.isHost ? `<button class="btn btn-sm" data-kick="${p.id}" title="移除">✕</button>` : ''}
         </div>
       </div>
     `;
     }).join('');
+
+    const teamPanelHtml = activeTids.length > 0 ? `
+      <div class="team-vs-bar mt-2">
+        ${activeTids.map(tid => {
+          const t = st.teams[tid];
+          const members = st.players.filter(p => p.teamId === tid);
+          return `
+            <div class="team-vs-card" style="background:${t.soft};border-color:${t.color};">
+              <div class="team-vs-top">
+                <span>${t.badge} ${escapeHtml(t.name)} (${members.length}人)</span>
+                ${isHost ? `<button class="btn btn-sm" style="padding:2px 6px;font-size:0.72rem;" data-rename-team="${tid}" title="改隊名">✏️</button>` : ''}
+              </div>
+              <div style="font-size:0.76rem;font-weight:700;color:#444;">
+                ${members.length > 0 ? members.map(m => escapeHtml(m.name)).join('、') : '（未有隊員）'}
+              </div>
+            </div>
+          `;
+        }).join('')}
+      </div>
+    ` : '';
 
     appEl.innerHTML = `
       ${mode === 'host' ? `
@@ -707,7 +821,20 @@
           👥 參賽玩家 (${st.players.length} / 6)
           ${mode === 'client' ? `<span class="badge" style="margin-left:auto;">房號 ${st.roomCode}</span>` : ''}
         </div>
-        <div class="player-list">${playersHtml}</div>
+
+        ${isHost ? `
+          <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;align-items:center;">
+            <span style="font-weight:900;font-size:0.84rem;">🤝 隊制：</span>
+            <button class="btn btn-sm ${st.teamMode === 'free' ? 'btn-red' : ''}" data-team-mode="free">個人混戰</button>
+            <button class="btn btn-sm ${st.teamMode === '2v2' ? 'btn-red' : ''}" data-team-mode="2v2" ${st.players.length < 4 ? 'disabled' : ''}>2v2</button>
+            <button class="btn btn-sm ${st.teamMode === '2v2v2' ? 'btn-red' : ''}" data-team-mode="2v2v2" ${st.players.length < 6 ? 'disabled' : ''}>2v2v2</button>
+            <button class="btn btn-sm ${st.teamMode === '3v3' ? 'btn-red' : ''}" data-team-mode="3v3" ${st.players.length < 6 ? 'disabled' : ''}>3v3</button>
+            ${st.teamMode !== 'free' ? `<button class="btn btn-purple btn-sm" id="btn-random-teams">🎲 隨機分隊</button>` : ''}
+          </div>
+        ` : (st.teamMode !== 'free' ? `<div style="font-weight:800;font-size:0.84rem;margin-bottom:8px;color:var(--blue);">🤝 組隊模式（${st.teamMode.toUpperCase()}）— 點擊自己右邊隊徽可自由換隊！</div>` : '')}
+
+        ${teamPanelHtml}
+        <div class="player-list mt-2">${playersHtml}</div>
 
         ${isHost ? `
           <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;">
@@ -715,7 +842,15 @@
             ${mode === 'local' ? `<button class="btn btn-blue btn-sm" id="btn-add-human" ${st.players.length >= 6 ? 'disabled' : ''}>➕ 加入本機玩家</button>` : ''}
             <button class="btn btn-sm" id="btn-toggle-races">🏁 賽制：${st.totalRaces === 4 ? '標準 4 場' : '快速 2 場'}</button>
             <button class="btn btn-sm" id="btn-cycle-track">🛣️ 賽道：${presetInfo.label}</button>
-            ${st.players.length === 2 ? `
+            ${st.teamMode !== 'free' ? `
+              <button class="btn btn-sm ${st.friendlyFire ? 'btn-orange' : 'btn-green'}" id="btn-toggle-ff">
+                ${st.friendlyFire ? '😈 六親不認(可坑隊友)' : '🤝 友軍保護(免傷隊友)'}
+              </button>
+              <button class="btn btn-sm ${st.sweepBonus ? 'btn-yellow' : ''}" id="btn-toggle-sweep">
+                🔥 包辦金銀 +2分：${st.sweepBonus ? '開' : '關'}
+              </button>
+            ` : ''}
+            ${st.players.length === 2 && st.teamMode === 'free' ? `
               <button class="btn btn-sm ${st.doubleRacerMode ? 'btn-purple' : ''}" id="btn-toggle-double">
                 👥 2人變體：${st.doubleRacerMode ? '雙角大亂鬥 (每場4隻)' : '1對1 單角'}
               </button>
@@ -743,7 +878,62 @@
       }
     }
 
+    // Bind team chip buttons (host can change anyone; client can change self)
+    document.querySelectorAll('[data-set-team]').forEach(btn => {
+      btn.onclick = () => {
+        const [pid, tid] = btn.dataset.setTeam.split('|');
+        if (isHost) {
+          engine.setPlayerTeam(pid, tid);
+        } else if (pid === myPlayerId) {
+          dispatchAction({ type: 'SET_MY_TEAM', teamId: tid }, myPlayerId);
+        }
+      };
+    });
+
     if (isHost) {
+      document.querySelectorAll('[data-team-mode]').forEach(btn => {
+        btn.onclick = () => engine.setTeamMode(btn.dataset.teamMode);
+      });
+      const randBtn = $('#btn-random-teams');
+      if (randBtn) {
+        randBtn.onclick = () => {
+          window.MA_SFX.dice();
+          engine.randomizeTeams();
+          showToast('🎲 已隨機重新分隊！');
+        };
+      }
+      const ffBtn = $('#btn-toggle-ff');
+      if (ffBtn) ffBtn.onclick = () => engine.toggleFriendlyFire();
+      const sweepBtn = $('#btn-toggle-sweep');
+      if (sweepBtn) sweepBtn.onclick = () => engine.toggleSweepBonus();
+
+      document.querySelectorAll('[data-rename-team]').forEach(btn => {
+        btn.onclick = () => {
+          const tid = btn.dataset.renameTeam;
+          const t = st.teams[tid];
+          if (!t) return;
+          openModal(`✏️ 修改 ${t.badge} 隊名`, `
+            <input class="input" id="inp-rename-team" value="${escapeHtml(t.name)}" maxlength="12" placeholder="輸入新隊名（最多 12 字）" />
+            <div style="display:flex;gap:8px;margin-top:12px;">
+              <button class="btn btn-green" id="btn-confirm-rename-team" style="flex:1;">✅ 確認改隊名</button>
+              <button class="btn" id="btn-cancel-rename-team">取消</button>
+            </div>
+          `);
+          const inp = $('#inp-rename-team');
+          inp.focus(); inp.select();
+          const submit = () => {
+            const val = inp.value.trim();
+            if (!val) { showToast('隊名不能為空！'); return; }
+            engine.renameTeam(tid, val);
+            closeModal();
+            showToast(`✅ 已改為「${val}」！`);
+          };
+          $('#btn-confirm-rename-team').onclick = submit;
+          $('#btn-cancel-rename-team').onclick = closeModal;
+          inp.onkeydown = (e) => { if (e.key === 'Enter') submit(); };
+        };
+      });
+
       document.querySelectorAll('[data-rename]').forEach(btn => {
         btn.onclick = () => {
           const target = st.players.find(pl => pl.id === btn.dataset.rename);
@@ -756,8 +946,7 @@
             </div>
           `);
           const inp = $('#inp-rename');
-          inp.focus();
-          inp.select();
+          inp.focus(); inp.select();
           const submit = () => {
             const val = inp.value.trim();
             if (!val) { showToast('名字不能為空！'); return; }
@@ -796,7 +985,7 @@
   }
 
   // =========================================================
-  // 3. SNAKE DRAFT (Two-Step Tap Preview & Sticky Confirm #6)
+  // 3. SNAKE DRAFT (Interleaved Team Draft + Teammate Roster Preview)
   // =========================================================
   function renderDraft() {
     const st = viewState;
@@ -816,9 +1005,23 @@
     const myHandHtml = (me && me.hand.length > 0)
       ? me.hand.map(rid => {
           const r = window.MA_RACER_MAP[rid];
-          return `<span class="badge" style="background:${r.color};color:#fff;font-size:0.82rem;padding:4px 10px;">${r.emoji} ${r.name}</span>`;
+          return `<span class="badge" style="background:${r.color};color:#fff;font-size:0.8rem;padding:3px 9px;">${r.emoji} ${r.name}</span>`;
         }).join(' ')
-      : '<span class="text-muted">尚未招募選手</span>';
+      : '<span class="text-muted">尚未招募</span>';
+
+    let teammateHtml = '';
+    if (st.teamMode !== 'free' && me && me.teamId) {
+      const mates = st.players.filter(p => p.teamId === me.teamId && p.id !== me.id);
+      if (mates.length > 0) {
+        const mateStr = mates.map(m => {
+          const cards = m.hand.map(rid => `${window.MA_RACER_MAP[rid].emoji}${window.MA_RACER_MAP[rid].name}`).join('、') || '未選';
+          return `${escapeHtml(m.name)}(${cards})`;
+        }).join(' ｜ ');
+        teammateHtml = `<div class="mt-2" style="font-size:0.8rem;font-weight:800;color:var(--blue);">🤝 隊友陣容：${mateStr}</div>`;
+      }
+    }
+
+    const curTeam = currentPlayer.teamId && st.teams[currentPlayer.teamId];
 
     appEl.innerHTML = `
       <div class="panel" style="background:var(--yellow-soft);">
@@ -828,12 +1031,13 @@
         </div>
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-weight:900;">
           <span class="avatar-circle" style="background:${currentPlayer.color};">${escapeHtml(currentPlayer.name[0])}</span>
-          <span>輪到 <span style="color:var(--red);">${escapeHtml(currentPlayer.name)}</span> 招募選手！</span>
+          <span>輪到 ${curTeam ? curTeam.badge : ''}<span style="color:var(--red);">${escapeHtml(currentPlayer.name)}</span> 招募選手！</span>
           ${isMyTurn ? '<span class="badge badge-host">👉 撳卡片預覽再確認！</span>' : '<span class="badge">等待對方選擇...</span>'}
         </div>
         <div class="mt-2" style="font-size:0.84rem;font-weight:800;">
           ${escapeHtml(me ? me.name : '你')} 的隊伍：${myHandHtml}
         </div>
+        ${teammateHtml}
       </div>
 
       <div class="racer-grid">${poolHtml}</div>
@@ -872,7 +1076,7 @@
   }
 
   // =========================================================
-  // 4. SECRET RACER SELECTION (Supports 2P Double-Racer + Two-Step Confirm)
+  // 4. SECRET RACER SELECTION (Teammate Visibility + Two-Step Confirm)
   // =========================================================
   function renderSelectRacer() {
     const st = viewState;
@@ -893,13 +1097,21 @@
     }
 
     const statusHtml = st.players.map(p => {
-      const count = (st.selections[p.id] || []).length;
+      const picks = st.selections[p.id] || [];
+      const count = picks.length;
       const done = count >= st.racersPerPlayer;
+      const isMate = actingPlayer && st.teamMode !== 'free' && p.teamId && p.teamId === actingPlayer.teamId && p.id !== actingPlayer.id;
+      let statusLabel = done ? '✅ 已鎖定' : `⏳ ${count}/${st.racersPerPlayer}`;
+      if (isMate && count > 0 && picks[0] !== 'LOCKED') {
+        const mateRacer = window.MA_RACER_MAP[picks[0]];
+        if (mateRacer) statusLabel = `🤝 ${mateRacer.emoji}${mateRacer.name}`;
+      }
+      const tBadge = p.teamId && st.teams[p.teamId] ? st.teams[p.teamId].badge : '';
       return `
         <div class="score-pill" style="background:${done ? '#C8E6C9' : '#fff'};">
           <span class="avatar-circle" style="width:22px;height:22px;font-size:0.7rem;background:${p.color};">${escapeHtml(p.name[0])}</span>
-          <span>${escapeHtml(p.name)}</span>
-          <span>${done ? '✅ 已鎖定' : `⏳ ${count}/${st.racersPerPlayer}`}</span>
+          <span>${tBadge}${escapeHtml(p.name)}</span>
+          <span>${statusLabel}</span>
         </div>
       `;
     }).join('');
@@ -918,6 +1130,7 @@
     }).join('') : '';
 
     appEl.innerHTML = `
+      ${renderTeamVsBarHtml(st)}
       <div class="panel" style="background:${st.trackId === 'wild' ? '#FFF3E0' : '#E8F5E9'};">
         <div class="panel-title">
           🏁 第 ${raceCfg.raceNum} / ${st.totalRaces} 場 — 秘密派兵！
@@ -928,7 +1141,9 @@
           <span class="badge">🥇 冠軍 +${raceCfg.gold}分</span>
           <span class="badge" style="background:#E0E0E0;">🥈 亞軍 +${raceCfg.silver}分</span>
         </div>
-        <p class="text-muted mt-2" style="margin-bottom:0;">${track.subtitle}（本場需派出 ${st.racersPerPlayer} 名選手）</p>
+        <p class="text-muted mt-2" style="margin-bottom:0;">
+          ${track.subtitle}${st.teamMode !== 'free' ? '（🤝 同隊隊友可互相看到已派選手，方便夾 Combo！）' : ''}
+        </p>
       </div>
 
       <div class="score-strip">${statusHtml}</div>
@@ -1028,8 +1243,25 @@
   }
 
   // =========================================================
-  // 6. LIVE RACE BOARD & STICKY THUMB CONTROLS
+  // 6. LIVE RACE BOARD (Serpentine Walled Track + Mini-Track + Team VS)
   // =========================================================
+  function computePreviewSpaces(st, currentRacer, isMyTurn) {
+    const set = new Set();
+    if (!isMyTurn || !currentRacer || currentRacer.tripped) return set;
+    const eff = getClientEffectivePower(st, currentRacer);
+    if (st.turnStage === 'BEFORE_MAIN' && eff === 'third_wheel') {
+      const counts = {};
+      st.racers.filter(r => !r.eliminated && r.finishedRank === null).forEach(r => counts[r.pos] = (counts[r.pos] || 0) + 1);
+      Object.keys(counts).map(Number).forEach(pos => { if (counts[pos] === 2 && pos !== currentRacer.pos) set.add(pos); });
+    } else if (st.turnStage === 'CHOOSE_MAIN' && eff === 'legs') {
+      set.add(Math.min(30, currentRacer.pos + 5));
+    } else if (st.turnStage === 'AFTER_ROLL' && st.pendingRoll) {
+      set.add(Math.min(30, currentRacer.pos + st.pendingRoll.die));
+      if (st.pendingRoll.canRocket) set.add(Math.min(30, currentRacer.pos + st.pendingRoll.die * 2));
+    }
+    return set;
+  }
+
   function renderRace() {
     const st = viewState;
     const raceCfg = window.MA_RACES[st.raceIndex];
@@ -1037,14 +1269,16 @@
     const currentRacer = getCurrentRacerFromState(st);
     const currentPlayer = st.players.find(p => p.id === currentRacer.playerId);
     const isMyTurn = canControl(currentRacer.playerId);
+    const previewSpaces = computePreviewSpaces(st, currentRacer, isMyTurn);
 
     const scoreStripHtml = st.players.map(p => {
       const myRacers = st.racers.filter(x => x.playerId === p.id);
       const emojis = myRacers.map(r => window.MA_RACER_MAP[r.racerId].emoji).join('');
+      const tBadge = p.teamId && st.teams[p.teamId] ? st.teams[p.teamId].badge : '';
       return `
         <div class="score-pill ${p.id === currentPlayer.id ? 'active-turn' : ''}">
           <span class="avatar-circle" style="width:22px;height:22px;font-size:0.72rem;background:${p.color};">${escapeHtml(p.name[0])}</span>
-          <span>${escapeHtml(p.name)}</span>
+          <span>${tBadge}${escapeHtml(p.name)}</span>
           ${p.aiTakeover ? '<span>🤖</span>' : ''}
           <span>${emojis}</span>
           <span class="badge" style="background:#fff;">${p.score}分</span>
@@ -1060,20 +1294,37 @@
       </div>
     `;
 
+    // Mini-Track Progress Bar (0 -> 30) (#1.8)
+    const miniDotsHtml = st.racers.filter(r => !r.eliminated).map(r => {
+      const p = st.players.find(x => x.id === r.playerId);
+      const def = window.MA_RACER_MAP[r.racerId];
+      const pct = Math.max(0, Math.min(100, (r.pos / 30) * 100));
+      const tCol = (st.teamMode !== 'free' && p.teamId && st.teams[p.teamId]) ? st.teams[p.teamId].color : p.color;
+      return `<div class="mini-track-dot" style="left:${pct}%;background:${tCol};" title="${escapeHtml(p.name)}: 第${r.pos}格">${def.emoji}</div>`;
+    }).join('');
+
+    const startList = st.racers.filter(r => !r.eliminated && r.pos === 0);
     const startTokens = renderTokensAtSpace(0, currentRacer.key);
 
+    // Serpentine 5x6 grid with visual corridor walls (#1.1 - #1.10)
     const orderedSpaces = [];
     for (let row = 0; row < 5; row++) {
       const start = row * 6 + 1;
       const rowArr = [];
       for (let c = 0; c < 6; c++) rowArr.push(start + c);
       if (row % 2 === 1) rowArr.reverse();
-      orderedSpaces.push(...rowArr);
+      rowArr.forEach((num, colIdx) => orderedSpaces.push({ num, row, colIdx }));
     }
 
-    const cellsHtml = orderedSpaces.map(num => {
+    const cellsHtml = orderedSpaces.map(({ num, row, colIdx }) => {
       const sp = track.spaces[num];
       let cls = 'track-cell';
+
+      // 3-Zone Track Shading (#1.4)
+      if (num <= 10) cls += ' zone-1';
+      else if (num <= 20) cls += ' zone-2';
+      else cls += ' zone-3';
+
       const clickableSpace = (num === 30 || num === 20 || !!sp);
       if (clickableSpace) cls += ' clickable-space';
       if (num === 30) cls += ' space-finish';
@@ -1084,21 +1335,46 @@
       }
       if (num === 20) cls += ' space-corner2';
 
-      const row = Math.floor((num - 1) / 6);
-      const isRowEnd = (num % 6 === 0);
-      let arrow = isRowEnd ? '↓' : (row % 2 === 0 ? '→' : '←');
+      // Serpentine Corridor Walls (#1.2):
+      // Same-row neighbors -> dashed open-right; adjacent rows -> thick wall-bottom EXCEPT turn openings (6, 12, 18, 24)
+      if (colIdx < 5) cls += ' open-right';
+      if (row < 4) {
+        const isTurnDown = (num === 6 || num === 12 || num === 18 || num === 24);
+        cls += isTurnDown ? ' open-bottom' : ' wall-bottom';
+      }
+
+      // Preview Highlight (#1.5) & Trail Glow (#1.6)
+      if (previewSpaces.has(num)) cls += ' cell-preview';
+      const trailCol = lastTrailMap.get(num);
+      const trailStyle = trailCol ? `style="--trail-color:${trailCol};"` : '';
+      if (trailCol) cls += ' cell-trail';
+
+      // Direction / Turn Arrow (#1.3)
+      const isTurnEnd = (num === 6 || num === 12 || num === 18 || num === 24);
+      let arrow = row % 2 === 0 ? '→' : '←';
+      if (num === 6 || num === 18) arrow = '⤵';
+      if (num === 12 || num === 24) arrow = '↙';
       if (num === 30) arrow = '🏁';
 
-      let specialHtml = '';
-      if (num === 30) specialHtml = `<div class="cell-special" style="background:#fff;border-radius:4px;padding:0 2px;">終點</div>`;
-      else if (sp) specialHtml = `<div class="cell-special">${sp.icon}${sp.label}</div>`;
-      else if (num === 20) specialHtml = `<div class="cell-special" style="color:var(--blue);font-size:0.62rem;">彎道2</div>`;
+      // Bottom Hazard Pill (#1.9)
+      let hazardHtml = '';
+      if (num === 30) {
+        const fin1 = st.finishOrder[0] ? '🥇' : '';
+        const fin2 = st.finishOrder[1] ? '🥈' : '';
+        hazardHtml = `<div class="cell-hazard-pill" style="background:#FFD600;">🏁終點${fin1}${fin2}</div>`;
+      } else if (sp) {
+        hazardHtml = `<div class="cell-hazard-pill">${sp.icon}${sp.label}</div>`;
+      } else if (num === 20) {
+        hazardHtml = `<div class="cell-hazard-pill" style="color:#1E88E5;">🎈彎道2</div>`;
+      }
 
+      const tokenCount = st.racers.filter(r => !r.eliminated && r.pos === num).length;
       return `
-        <div class="${cls}" ${clickableSpace ? `data-inspect-space="${num}"` : ''}>
-          <div class="cell-top"><span>${num}</span><span>${arrow}</span></div>
-          ${specialHtml}
-          <div class="cell-tokens">${renderTokensAtSpace(num, currentRacer.key)}</div>
+        <div class="${cls}" ${trailStyle} ${clickableSpace ? `data-inspect-space="${num}"` : ''}>
+          <div class="cell-watermark">${num}</div>
+          <div class="cell-flow-arrow ${isTurnEnd ? 'is-turn' : ''}">${arrow}</div>
+          <div class="cell-tokens ${tokenCount >= 3 ? 'crowded' : ''}">${renderTokensAtSpace(num, currentRacer.key)}</div>
+          ${hazardHtml}
         </div>
       `;
     }).join('');
@@ -1124,12 +1400,13 @@
       const def = window.MA_RACER_MAP[r.racerId];
       const effId = getClientEffectivePower(st, r);
       const effDef = window.MA_RACER_MAP[effId];
+      const tBadge = p.teamId && st.teams[p.teamId] ? st.teams[p.teamId].badge : '';
       const status = r.eliminated ? '💀 淘汰' : r.finishedRank === 1 ? '🥇 冠軍' : r.finishedRank === 2 ? '🥈 亞軍' : r.tripped ? '💫 絆倒' : `第 ${r.pos} 格`;
       return `
         <div class="roster-item ${r.key === currentRacer.key ? 'turn-now' : ''} ${r.eliminated ? 'eliminated' : ''}" data-inspect-racer="${r.key}" style="cursor:pointer;">
           <div style="display:flex;justify-content:space-between;align-items:center;font-weight:900;">
             <span>${def.emoji} ${def.name}</span>
-            <span style="color:${p.color};">${escapeHtml(p.name)}</span>
+            <span style="color:${p.color};">${tBadge}${escapeHtml(p.name)}</span>
           </div>
           <div style="font-size:0.72rem;color:#444;margin:3px 0;">
             ${effId !== r.racerId ? `<b>[能力：${effDef.emoji}${effDef.name}]</b> ` : ''}${effDef.desc}
@@ -1142,6 +1419,7 @@
     const logsHtml = st.logs.slice(0, 15).map(l => `<div class="log-entry">${l.icon} ${escapeHtml(l.text)}</div>`).join('');
 
     appEl.innerHTML = `
+      ${renderTeamVsBarHtml(st)}
       <div class="score-strip">${scoreStripHtml}</div>
       ${commentaryHtml}
 
@@ -1156,9 +1434,13 @@
           </div>
         </div>
 
+        <div class="mini-track-wrap" title="領先榜進度條 (0 → 30)">
+          <div class="mini-track-line">${miniDotsHtml}</div>
+        </div>
+
         <div class="start-bar">
-          <div style="font-weight:900;font-size:0.88rem;">🚦 起跑線 (0)</div>
-          <div class="cell-tokens">${startTokens || '<span class="text-muted" style="font-size:0.75rem;">全員已出發</span>'}</div>
+          <div style="font-weight:900;font-size:0.88rem;">🚦 起跑線 START (0)</div>
+          <div class="cell-tokens ${startList.length >= 3 ? 'crowded' : ''}" style="margin-top:0;">${startTokens || '<span class="text-muted" style="font-size:0.75rem;">全員已出發</span>'}</div>
         </div>
 
         <div class="track-grid">${cellsHtml}</div>
@@ -1176,7 +1458,6 @@
       </div>
     `;
 
-    // Bind inspect clicks (#7)
     appEl.querySelectorAll('[data-inspect-racer]').forEach(el => {
       el.onclick = (e) => {
         e.stopPropagation();
@@ -1189,7 +1470,6 @@
     const hcBtn = $('#btn-host-ctrl');
     if (hcBtn) hcBtn.onclick = openHostControlModal;
 
-    // Render Sticky Bottom Thumb Action Bar when it's YOUR turn (#1)
     if (isMyTurn) {
       setThumbBar(buildThumbControlsHtml(st, currentPlayer, currentRacer));
       bindRaceButtons(st, currentPlayer.id);
@@ -1199,16 +1479,18 @@
   }
 
   function renderTokensAtSpace(spaceNum, currentRacerKey) {
-    const list = viewState.racers.filter(r => !r.eliminated && r.pos === spaceNum);
+    const st = viewState;
+    const list = st.racers.filter(r => !r.eliminated && r.pos === spaceNum);
     return list.map(r => {
-      const p = viewState.players.find(x => x.id === r.playerId);
+      const p = st.players.find(x => x.id === r.playerId);
       const def = window.MA_RACER_MAP[r.racerId];
       const isCur = r.key === currentRacerKey && r.finishedRank === null;
       const didHop = hoppedRacerKeys.has(r.key);
-      const tag = r.finishedRank === 1 ? '🥇' : r.finishedRank === 2 ? '🥈' : (r.tripped ? '💫' : '');
+      const team = (st.teamMode !== 'free' && p.teamId) ? st.teams[p.teamId] : null;
+      const tag = r.finishedRank === 1 ? '🥇' : r.finishedRank === 2 ? '🥈' : (r.tripped ? '💫' : (team ? team.badge : ''));
       return `
-        <div class="token clickable ${isCur ? 'is-current' : ''} ${r.tripped ? 'is-tripped' : ''} ${didHop ? 'token-hop' : ''}"
-             style="background:${p.color};"
+        <div class="token clickable ${isCur ? 'is-current' : ''} ${r.tripped ? 'is-tripped' : ''} ${didHop ? 'token-hop' : ''} ${team ? 'has-team' : ''}"
+             style="background:${p.color};${team ? `--team-color:${team.color};` : ''}"
              data-inspect-racer="${r.key}"
              title="${escapeHtml(p.name)} - ${def.name}">
           ${def.emoji}
@@ -1303,7 +1585,7 @@
       } else {
         let altHtml = '';
         if (effPower === 'legs') {
-          altHtml = `<button class="btn btn-orange btn-sm" id="btn-legs-move" style="width:100%;margin-top:6px;">🦵 大長腿：不擲骰直接 +5 格</button>`;
+          altHtml = `<button class="btn btn-orange btn-sm" id="btn-legs-move" style="width:100%;margin-top:6px;">🦵 大長腿：不擲骰直接 +5 格（綠框預覽）</button>`;
         } else if (effPower === 'flip_flop' && activeOthers.length > 0) {
           altHtml = `<div class="action-buttons" style="margin-top:6px;">` + activeOthers.map(o => {
             const op = st.players.find(x => x.id === o.playerId);
@@ -1378,7 +1660,7 @@
   }
 
   // =========================================================
-  // 7. RACE OVER & GAME OVER (with MVP Awards + PNG Share Card #8)
+  // 7. RACE OVER & GAME OVER (Team Champion + Sweep Bonus + MVP Cards)
   // =========================================================
   function renderRaceOver() {
     const st = viewState;
@@ -1388,6 +1670,7 @@
     const p1 = r1 ? st.players.find(p => p.id === r1.playerId) : null;
     const p2 = r2 ? st.players.find(p => p.id === r2.playerId) : null;
     const sorted = st.players.slice().sort((a, b) => b.score - a.score);
+    const sweepTeam = sum.sweepTeamId ? st.teams[sum.sweepTeamId] : null;
 
     appEl.innerHTML = `
       <div class="hero" style="background:linear-gradient(135deg,#FFB300,#FF6F00);">
@@ -1395,17 +1678,20 @@
         <h1>第 ${sum.raceNum} 場比賽結束！</h1>
         <p>${p1 ? `🥇 ${escapeHtml(p1.name)} (${window.MA_RACER_MAP[r1.racerId].name}) +${sum.goldPts}分` : ''}
            ${p2 ? ` ｜ 🥈 ${escapeHtml(p2.name)} (${window.MA_RACER_MAP[r2.racerId].name}) +${sum.silverPts}分` : ''}</p>
+        ${sweepTeam ? `<div class="badge mt-2" style="font-size:0.9rem;">🔥 ${sweepTeam.badge} ${escapeHtml(sweepTeam.name)} 完美包辦金銀！額外 +2 團隊分！</div>` : ''}
       </div>
 
+      ${renderTeamVsBarHtml(st)}
+
       <div class="panel">
-        <div class="panel-title">📊 目前積分排行榜</div>
+        <div class="panel-title">📊 目前個人積分榜</div>
         <div class="player-list">
           ${sorted.map((p, i) => `
             <div class="player-row">
               <div class="player-left">
                 <span style="font-weight:900;width:24px;">#${i + 1}</span>
                 <span class="avatar-circle" style="background:${p.color};">${escapeHtml(p.name[0])}</span>
-                <span>${escapeHtml(p.name)}</span>
+                <span>${p.teamId && st.teams[p.teamId] ? st.teams[p.teamId].badge : ''}${escapeHtml(p.name)}</span>
               </div>
               <div style="font-weight:900;">
                 🥇${p.goldCount} 🥈${p.silverCount} ⭐${p.bonusPts} →
@@ -1431,17 +1717,23 @@
 
   function renderGameOver() {
     const st = viewState;
+    const isTeam = st.teamMode !== 'free';
     const sorted = st.players.slice().sort((a, b) => b.score - a.score);
-    const topScore = sorted[0].score;
-    const winners = sorted.filter(p => p.score === topScore).map(p => p.name).join(' & ');
+    const teamStandings = isTeam ? getTeamStandings(st) : [];
+    const topScore = isTeam ? teamStandings[0].total : sorted[0].score;
+    const winners = isTeam
+      ? teamStandings.filter(t => t.total === topScore).map(t => `${t.team.badge} ${t.team.name}`).join(' & ')
+      : sorted.filter(p => p.score === topScore).map(p => p.name).join(' & ');
     const awards = st.mvpAwards || [];
 
     appEl.innerHTML = `
       <div class="hero" style="background:linear-gradient(135deg,#8E24AA,#E53935);">
         <div class="hero-emojis">👑🏆🎊🔥</div>
-        <h1>總冠軍：${escapeHtml(winners)}！</h1>
+        <h1>${isTeam ? '冠軍隊伍' : '總冠軍'}：${escapeHtml(winners)}！</h1>
         <p>最高分 ${topScore} 分 — 搞怪運動會圓滿落幕！</p>
       </div>
+
+      ${renderTeamVsBarHtml(st)}
 
       ${awards.length > 0 ? `
         <div class="panel">
@@ -1460,14 +1752,14 @@
       ` : ''}
 
       <div class="panel">
-        <div class="panel-title">🏅 最終成績單</div>
+        <div class="panel-title">🏅 最終個人成績單</div>
         <div class="player-list">
           ${sorted.map((p, i) => `
-            <div class="player-row" style="${p.score === topScore ? 'background:var(--yellow-soft);' : ''}">
+            <div class="player-row" style="${!isTeam && p.score === topScore ? 'background:var(--yellow-soft);' : ''}">
               <div class="player-left">
                 <span style="font-size:1.2rem;">${i === 0 ? '👑' : `#${i + 1}`}</span>
                 <span class="avatar-circle" style="background:${p.color};">${escapeHtml(p.name[0])}</span>
-                <span>${escapeHtml(p.name)}</span>
+                <span>${p.teamId && st.teams[p.teamId] ? st.teams[p.teamId].badge : ''}${escapeHtml(p.name)}</span>
               </div>
               <div style="font-weight:900;">
                 🥇${p.goldCount} 🥈${p.silverCount} ⭐${p.bonusPts} →
@@ -1493,14 +1785,16 @@
     $('#btn-copy-summary').onclick = () => {
       const lines = [
         `🏆 《搞怪運動會 Magical Athlete》戰報！`,
-        `👑 總冠軍：${winners} (${topScore}分)`,
-        ...sorted.map((p, i) => `${i === 0 ? '🥇' : i === 1 ? '🥈' : `#${i + 1}`} ${p.name}: ${p.score}分`),
+        `👑 ${isTeam ? '冠軍隊伍' : '總冠軍'}：${winners} (${topScore}分)`,
+        ...(isTeam
+          ? teamStandings.map((t, i) => `${i === 0 ? '🥇' : i === 1 ? '🥈' : `#${i + 1}`} ${t.team.badge} ${t.team.name}: ${t.total}分 (${t.members.map(m => m.name).join('、')})`)
+          : sorted.map((p, i) => `${i === 0 ? '🥇' : i === 1 ? '🥈' : `#${i + 1}`} ${p.name}: ${p.score}分`)),
         ...(awards.length ? ['', '🎖️ 搞笑稱號：', ...awards.map(a => `${a.icon} ${a.title}：${a.winner} (${a.detail})`)] : [])
       ];
       copyLink(lines.join('\n'));
     };
 
-    $('#btn-download-card').onclick = () => downloadSummaryPng(winners, topScore, sorted, awards);
+    $('#btn-download-card').onclick = () => downloadSummaryPng(winners, topScore, isTeam ? teamStandings.map(t => ({ name: `${t.team.badge} ${t.team.name} (${t.members.map(m => m.name).join('、')})`, score: t.total })) : sorted, awards);
 
     const againBtn = $('#btn-play-again');
     if (againBtn) againBtn.onclick = () => dispatchAction({ type: 'PLAY_AGAIN' });

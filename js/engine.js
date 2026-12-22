@@ -37,8 +37,12 @@
         roomCode: null,
         totalRaces: 4,
         trackPreset: 'standard', // 'standard' | 'all_wild' | 'all_mild'
-        doubleRacerMode: false,  // Official 2-Player Double-Racer Variant (each player fields 2 racers!)
-        players: [],    // { id, name, color, isAI, aiTakeover, isHost, connected, score, goldCount, silverCount, bonusPts, hand: [], used: [], stats }
+        doubleRacerMode: false,  // Official 2-Player Double-Racer Variant
+        teamMode: 'free',        // 'free' | '2v2' | '2v2v2' | '3v3'
+        friendlyFire: false,     // false = 🤝 友軍保護, true = 😈 六親不認
+        sweepBonus: true,        // 🔥 同隊包辦 1+2 名額外 +2 團隊分
+        teams: this.createDefaultTeams(),
+        players: [],    // { id, name, color, teamId, isAI, aiTakeover, isHost, connected, score, goldCount, silverCount, bonusPts, hand: [], used: [], stats }
         deck: [],
         pastWinners: [],
         draft: null,
@@ -67,6 +71,15 @@
       };
     }
 
+    createDefaultTeams() {
+      const names = shuffle(window.MA_FUNNY_TEAM_NAMES || ['紅隊', '藍隊', '綠隊']);
+      return {
+        A: { id: 'A', name: names[0] || '紅隊', badge: '🔴', color: '#E53935', soft: '#FFEBEE', bonusPts: 0 },
+        B: { id: 'B', name: names[1] || '藍隊', badge: '🔵', color: '#1E88E5', soft: '#E3F2FD', bonusPts: 0 },
+        C: { id: 'C', name: names[2] || '綠隊', badge: '🟢', color: '#43A047', soft: '#E8F5E9', bonusPts: 0 }
+      };
+    }
+
     emit() {
       this.state.version++;
       this.onStateChange(this.state);
@@ -90,6 +103,93 @@
       this.pushEvent(icon, text, kind, extra);
     }
 
+    // --- TEAM HELPERS ---
+    getActiveTeamIds() {
+      if (this.state.teamMode === '2v2v2') return ['A', 'B', 'C'];
+      if (this.state.teamMode === '2v2' || this.state.teamMode === '3v3') return ['A', 'B'];
+      return [];
+    }
+
+    getTeamMaxSize() {
+      if (this.state.teamMode === '3v3') return 3;
+      if (this.state.teamMode === '2v2' || this.state.teamMode === '2v2v2') return 2;
+      return 6;
+    }
+
+    areTeammates(pid1, pid2) {
+      if (this.state.teamMode === 'free' || pid1 === pid2) return false;
+      const p1 = this.getPlayer(pid1);
+      const p2 = this.getPlayer(pid2);
+      return !!(p1 && p2 && p1.teamId && p1.teamId === p2.teamId);
+    }
+
+    shouldProtectTeammate(racerA, racerB) {
+      if (!racerA || !racerB) return false;
+      if (this.state.teamMode === 'free' || this.state.friendlyFire) return false;
+      return this.areTeammates(racerA.playerId, racerB.playerId);
+    }
+
+    setTeamMode(mode) {
+      if (this.state.phase !== 'LOBBY') return;
+      const valid = ['free', '2v2', '2v2v2', '3v3'];
+      if (!valid.includes(mode)) return;
+      this.state.teamMode = mode;
+      if (mode === 'free') {
+        this.state.players.forEach(p => { p.teamId = null; });
+      } else {
+        this.state.doubleRacerMode = false;
+        this.autoAssignTeams(false);
+      }
+      this.emit();
+    }
+
+    autoAssignTeams(doShuffle = false) {
+      const tids = this.getActiveTeamIds();
+      if (tids.length === 0) return;
+      const list = doShuffle ? shuffle(this.state.players) : this.state.players;
+      list.forEach((p, idx) => {
+        p.teamId = tids[idx % tids.length];
+      });
+    }
+
+    randomizeTeams() {
+      if (this.state.phase !== 'LOBBY' || this.state.teamMode === 'free') return;
+      this.autoAssignTeams(true);
+      this.emit();
+    }
+
+    setPlayerTeam(playerId, teamId) {
+      if (this.state.phase !== 'LOBBY' || this.state.teamMode === 'free') return false;
+      const tids = this.getActiveTeamIds();
+      if (!tids.includes(teamId)) return false;
+      const p = this.getPlayer(playerId);
+      if (!p) return false;
+      p.teamId = teamId;
+      this.emit();
+      return true;
+    }
+
+    renameTeam(teamId, newName) {
+      if (this.state.phase !== 'LOBBY') return false;
+      const clean = (newName || '').trim().slice(0, 12);
+      if (!clean || !this.state.teams[teamId]) return false;
+      this.state.teams[teamId].name = clean;
+      this.emit();
+      return true;
+    }
+
+    toggleFriendlyFire() {
+      if (this.state.phase !== 'LOBBY') return;
+      this.state.friendlyFire = !this.state.friendlyFire;
+      this.emit();
+    }
+
+    toggleSweepBonus() {
+      if (this.state.phase !== 'LOBBY') return;
+      this.state.sweepBonus = !this.state.sweepBonus;
+      this.emit();
+    }
+
     // --- LOBBY MANAGEMENT ---
     addPlayer({ id, name, color, isAI = false, isHost = false }) {
       if (this.state.phase !== 'LOBBY') return false;
@@ -104,10 +204,21 @@
       }
       const usedColors = new Set(this.state.players.map(p => p.color));
       const pickColor = color || window.MA_AVATAR_COLORS.find(c => !usedColors.has(c)) || window.MA_AVATAR_COLORS[this.state.players.length % 6];
+      let assignTeam = null;
+      const activeTids = this.getActiveTeamIds();
+      if (activeTids.length > 0) {
+        // Put in team with fewest members
+        assignTeam = activeTids.slice().sort((a, b) => {
+          const ca = this.state.players.filter(x => x.teamId === a).length;
+          const cb = this.state.players.filter(x => x.teamId === b).length;
+          return ca - cb;
+        })[0];
+      }
       this.state.players.push({
         id,
         name: (name || `玩家 ${this.state.players.length + 1}`).slice(0, 12),
         color: pickColor,
+        teamId: assignTeam,
         isAI,
         aiTakeover: false,
         isHost,
@@ -130,6 +241,10 @@
     removePlayer(playerId) {
       if (this.state.phase !== 'LOBBY') return;
       this.state.players = this.state.players.filter(p => p.id !== playerId);
+      if (this.state.players.length < 4 && this.state.teamMode !== 'free') {
+        this.state.teamMode = 'free';
+        this.state.players.forEach(p => { p.teamId = null; });
+      }
       this.emit();
     }
 
@@ -204,8 +319,10 @@
     // --- START GAME -> SNAKE DRAFT ---
     startGame() {
       if (this.state.players.length < 2) return false;
-      const isDouble = this.state.doubleRacerMode && this.state.players.length === 2;
+      const isDouble = this.state.doubleRacerMode && this.state.players.length === 2 && this.state.teamMode === 'free';
       this.state.racersPerPlayer = isDouble ? 2 : 1;
+
+      Object.values(this.state.teams).forEach(t => { t.bonusPts = 0; });
 
       this.state.players.forEach(p => {
         p.score = 0;
@@ -223,15 +340,29 @@
       this.state.mvpAwards = null;
       this.state.deck = shuffle(window.MA_RACERS.map(r => r.id));
 
-      const orderIds = shuffle(this.state.players.map(p => p.id));
+      // Build interleaved team draft order when in team mode (e.g. A1, B1, A2, B2)
+      let orderIds = [];
+      const activeTids = this.getActiveTeamIds();
+      if (activeTids.length > 0) {
+        const buckets = shuffle(activeTids).map(tid =>
+          shuffle(this.state.players.filter(p => p.teamId === tid).map(p => p.id))
+        );
+        const maxLen = Math.max(...buckets.map(b => b.length), 0);
+        for (let i = 0; i < maxLen; i++) {
+          buckets.forEach(b => { if (b[i]) orderIds.push(b[i]); });
+        }
+        // Append any unassigned player safely
+        this.state.players.forEach(p => { if (!orderIds.includes(p.id)) orderIds.push(p.id); });
+      } else {
+        orderIds = shuffle(this.state.players.map(p => p.id));
+      }
+
       this.state.draftOrderBase = orderIds;
       this.startDraftRound(1, orderIds);
-      this.addLog(
-        isDouble
-          ? '🏟️ 雙人雙角大亂鬥開幕！每人招募 2 倍選手，每場派 2 隻出戰！'
-          : '🏟️ 搞怪運動會正式開幕！進入蛇形選秀階段！',
-        '🏟️'
-      );
+      const modeLabel = this.state.teamMode !== 'free'
+        ? `🤝 組隊模式（${this.state.teamMode.toUpperCase()}）開幕！隊伍交錯蛇形選秀開始！`
+        : (isDouble ? '🏟️ 雙人雙角大亂鬥開幕！每人招募 2 倍選手，每場派 2 隻出戰！' : '🏟️ 搞怪運動會正式開幕！進入蛇形選秀階段！');
+      this.addLog(modeLabel, '🏟️');
       this.emit();
       return true;
     }
@@ -291,6 +422,9 @@
     handleAction(playerId, action) {
       if (!action || !action.type) return;
       switch (action.type) {
+        case 'SET_MY_TEAM':
+          this.setPlayerTeam(playerId, action.teamId);
+          break;
         case 'DRAFT_PICK':
           this.doDraftPick(playerId, action.racerId);
           break;
@@ -925,7 +1059,9 @@
         }
       }
 
-      const gunks = this.getActiveRacers().filter(r => this.getEffectivePower(r) === 'gunk' && r.key !== racer.key);
+      const gunks = this.getActiveRacers().filter(
+        r => this.getEffectivePower(r) === 'gunk' && r.key !== racer.key && !this.shouldProtectTeammate(r, racer)
+      );
       if (gunks.length > 0) steps = Math.max(0, steps - gunks.length);
 
       steps = Math.max(0, steps);
@@ -969,7 +1105,9 @@
         targetPos = startPos + delta;
       }
 
-      const stickler = this.getActiveRacers().some(o => o.key !== racer.key && this.getEffectivePower(o) === 'stickler');
+      const stickler = this.getActiveRacers().some(
+        o => o.key !== racer.key && this.getEffectivePower(o) === 'stickler' && !this.shouldProtectTeammate(o, racer)
+      );
       if (stickler && targetPos > track.length) {
         this.addLog(`📏 死板鬼發威！${this.labelOf(racer)} 超過終點格，原地不動！`, '📏', 'power');
         this.triggerScoochers(racer.key, chain + 1);
@@ -990,6 +1128,7 @@
       player.stats.stepsMoved += Math.abs(targetPos - startPos);
       this.pushEvent('🏃', `${this.labelOf(racer)} 移動至第 ${targetPos} 格`, 'move', {
         racerKey: racer.key,
+        playerId: racer.playerId,
         fromPos: startPos,
         toPos: targetPos
       });
@@ -1003,16 +1142,19 @@
         const passed = this.getActiveRacers().filter(o => o.key !== racer.key && o.pos > startPos && o.pos < targetPos);
 
         if (power === 'centaur' && passed.length > 0) {
-          player.stats.powers++;
-          passed.forEach(pr => {
-            this.addLog(`🐴 半人馬 (${this.labelOf(racer)}) 把 ${this.labelOf(pr)} 踢退 2 格！`, '🐴', 'power');
-            this.moveRacerBy(pr, -2, { isMain: false, chain: chain + 1 });
-          });
-          this.triggerScoochers(racer.key, chain + 1);
+          const victims = passed.filter(pr => !this.shouldProtectTeammate(racer, pr));
+          if (victims.length > 0) {
+            player.stats.powers++;
+            victims.forEach(pr => {
+              this.addLog(`🐴 半人馬 (${this.labelOf(racer)}) 把 ${this.labelOf(pr)} 踢退 2 格！`, '🐴', 'power');
+              this.moveRacerBy(pr, -2, { isMain: false, chain: chain + 1 });
+            });
+            this.triggerScoochers(racer.key, chain + 1);
+          }
         }
 
         passed.forEach(pr => {
-          if (this.getEffectivePower(pr) === 'banana' && !racer.eliminated && racer.finishedRank === null) {
+          if (this.getEffectivePower(pr) === 'banana' && !racer.eliminated && racer.finishedRank === null && !this.shouldProtectTeammate(pr, racer)) {
             racer.tripped = true;
             player.stats.trips++;
             this.getPlayer(pr.playerId).stats.powers++;
@@ -1067,13 +1209,16 @@
       const onSpace = this.getActiveRacers().filter(o => o.pos === racer.pos);
 
       if (onSpace.length > 1) {
-        const hasBaba = onSpace.some(o => this.getEffectivePower(o) === 'baba_yaga');
-        if (hasBaba) {
+        const babas = onSpace.filter(o => this.getEffectivePower(o) === 'baba_yaga');
+        if (babas.length > 0) {
           onSpace.forEach(o => {
             if (this.getEffectivePower(o) !== 'baba_yaga' && !o.tripped) {
-              o.tripped = true;
-              this.getPlayer(o.playerId).stats.trips++;
-              this.addLog(`🧙‍♀️ 芭芭雅嘎詛咒！${this.labelOf(o)} 立刻絆倒！`, '🧙‍♀️', 'trip');
+              const harmfulBaba = babas.some(b => !this.shouldProtectTeammate(b, o));
+              if (harmfulBaba) {
+                o.tripped = true;
+                this.getPlayer(o.playerId).stats.trips++;
+                this.addLog(`🧙‍♀️ 芭芭雅嘎詛咒！${this.labelOf(o)} 立刻絆倒！`, '🧙‍♀️', 'trip');
+              }
             }
           });
         }
@@ -1081,7 +1226,7 @@
 
       if (this.getEffectivePower(racer) === 'mouth' && onSpace.length === 2 && racer.pos > 0) {
         const victim = onSpace.find(o => o.key !== racer.key);
-        if (victim) {
+        if (victim && !this.shouldProtectTeammate(racer, victim)) {
           victim.eliminated = true;
           this.getPlayer(victim.playerId).stats.eliminated++;
           player.stats.powers++;
@@ -1206,6 +1351,19 @@
         p2.silverCount += 1;
       }
 
+      // Team Sweep Bonus (+2 team bonus if 1st & 2nd belong to same team!)
+      let sweepTeamId = null;
+      if (this.state.teamMode !== 'free' && this.state.sweepBonus && r1 && r2) {
+        const p1 = this.getPlayer(r1.playerId);
+        const p2 = this.getPlayer(r2.playerId);
+        if (p1 && p2 && p1.teamId && p1.teamId === p2.teamId && this.state.teams[p1.teamId]) {
+          sweepTeamId = p1.teamId;
+          this.state.teams[sweepTeamId].bonusPts += 2;
+          const t = this.state.teams[sweepTeamId];
+          this.addLog(`🔥 ${t.badge} ${t.name} 完美包辦金銀牌！獲得 +2 團隊紅利分！`, '🔥', 'finish');
+        }
+      }
+
       this.state.raceSummary = {
         raceNum: raceCfg.raceNum,
         trackId: this.state.trackId,
@@ -1214,7 +1372,8 @@
         firstPlayerId: r1 ? r1.playerId : null,
         secondPlayerId: r2 ? r2.playerId : null,
         goldPts: raceCfg.gold,
-        silverPts: raceCfg.silver
+        silverPts: raceCfg.silver,
+        sweepTeamId
       };
 
       // Next race starter = player of farthest behind or first eliminated racer
@@ -1254,6 +1413,33 @@
         return best && max > 0 ? { player: best, value: max } : null;
       };
 
+      // Team-specific MVP awards
+      if (this.state.teamMode !== 'free') {
+        const tids = this.getActiveTeamIds();
+        const teamStats = tids.map(tid => {
+          const members = ps.filter(p => p.teamId === tid);
+          const total = members.reduce((s, p) => s + p.score, 0) + (this.state.teams[tid]?.bonusPts || 0);
+          return { tid, team: this.state.teams[tid], members, total };
+        }).sort((a, b) => b.total - a.total);
+        if (teamStats[0] && teamStats[0].members.length > 0) {
+          awards.push({
+            icon: '🤝',
+            title: '最強黃金拍檔',
+            winner: teamStats[0].members.map(m => m.name).join(' & '),
+            detail: `${teamStats[0].team.badge} ${teamStats[0].team.name} 狂拿 ${teamStats[0].total} 分`
+          });
+        }
+        const mole = pickTop(p => p.stats.trips + p.stats.ones + p.stats.eliminated * 2);
+        if (mole) {
+          awards.push({
+            icon: '💣',
+            title: '隊內臥底獎',
+            winner: mole.player.name,
+            detail: `跌倒 ${mole.player.stats.trips} 次 / 擲出 ${mole.player.stats.ones} 個 1`
+          });
+        }
+      }
+
       const tripKing = pickTop(p => p.stats.trips);
       if (tripKing) awards.push({ icon: '🍌', title: '跌倒王', winner: tripKing.player.name, detail: `全場跌倒 ${tripKing.value} 次` });
 
@@ -1280,8 +1466,20 @@
       if (this.state.raceIndex + 1 >= this.state.totalRaces) {
         this.state.phase = 'GAME_OVER';
         this.state.mvpAwards = this.computeMvpAwards();
-        const sorted = this.state.players.slice().sort((a, b) => b.score - a.score);
-        this.addLog(`👑 全場總冠軍：${sorted[0].name}（${sorted[0].score} 分）！`, '👑', 'finish');
+        if (this.state.teamMode !== 'free') {
+          const tids = this.getActiveTeamIds();
+          const ranked = tids.map(tid => {
+            const members = this.state.players.filter(p => p.teamId === tid);
+            const score = members.reduce((s, p) => s + p.score, 0) + (this.state.teams[tid]?.bonusPts || 0);
+            return { team: this.state.teams[tid], score };
+          }).sort((a, b) => b.score - a.score);
+          if (ranked[0]) {
+            this.addLog(`👑 冠軍隊伍：${ranked[0].team.badge} ${ranked[0].team.name}（${ranked[0].score} 分）！`, '👑', 'finish');
+          }
+        } else {
+          const sorted = this.state.players.slice().sort((a, b) => b.score - a.score);
+          this.addLog(`👑 全場總冠軍：${sorted[0].name}（${sorted[0].score} 分）！`, '👑', 'finish');
+        }
         this.emit();
         return;
       }
@@ -1305,10 +1503,14 @@
     getStateForPlayer(viewerId) {
       const copy = JSON.parse(JSON.stringify(this.state));
       if (copy.phase === 'SELECT_RACER') {
+        const viewer = copy.players.find(p => p.id === viewerId);
+        const viewerTeam = (copy.teamMode !== 'free' && viewer) ? viewer.teamId : null;
         const masked = {};
         for (const pid of Object.keys(copy.selections)) {
           const arr = copy.selections[pid] || [];
-          masked[pid] = pid === viewerId ? arr : arr.map(() => 'LOCKED');
+          const p = copy.players.find(x => x.id === pid);
+          const sameTeam = !!(viewerTeam && p && p.teamId === viewerTeam);
+          masked[pid] = (pid === viewerId || sameTeam) ? arr : arr.map(() => 'LOCKED');
         }
         copy.selections = masked;
       }

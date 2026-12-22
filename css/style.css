@@ -1096,3 +1096,287 @@ body.tv-mode .thumb-bar {
   gap: 10px;
   flex-wrap: wrap;
 }
+
+
+/* =========================================================
+   V3 SERPENTINE WALLED RACETRACK & TEAM MODE STYLES
+   ========================================================= */
+
+/* Mini-Track Progress Bar (#1.8) */
+.mini-track-wrap {
+  background: #fff;
+  border: 2.5px solid var(--ink);
+  border-radius: 999px;
+  padding: 6px 14px;
+  margin-bottom: 10px;
+  position: relative;
+  height: 30px;
+  display: flex;
+  align-items: center;
+}
+
+.mini-track-line {
+  position: relative;
+  width: 100%;
+  height: 6px;
+  background: linear-gradient(90deg, #C8E6C9 0%, #BBDEFB 55%, #FFCCBC 85%, #FFD600 100%);
+  border-radius: 999px;
+  border: 1.5px solid var(--ink);
+}
+
+.mini-track-dot {
+  position: absolute;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 2px solid var(--ink);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.72rem;
+  box-shadow: 1px 1px 0 var(--ink);
+  transition: left 0.35s ease;
+  z-index: 2;
+}
+
+/* Athletic Start Bar (#1.10) */
+.start-bar {
+  background: repeating-linear-gradient(
+    90deg,
+    #E8F5E9 0px,
+    #E8F5E9 18px,
+    #C8E6C9 18px,
+    #C8E6C9 22px
+  );
+  border: 3px solid var(--ink);
+  border-radius: 12px 12px 0 0;
+  border-bottom: none;
+  margin-bottom: 0;
+  padding: 8px 12px;
+}
+
+/* Walled Serpentine 5x6 Grid (#1.1, #1.2, #1.3, #1.4) */
+.track-grid {
+  gap: 0 !important;
+  border: 4px solid var(--ink);
+  border-radius: 0 0 14px 14px;
+  overflow: hidden;
+  background: var(--ink);
+}
+
+.track-cell {
+  border: none !important;
+  border-radius: 0 !important;
+  min-height: 68px;
+  padding: 3px 4px;
+  position: relative;
+  overflow: hidden;
+}
+
+@media (min-width: 640px) {
+  .track-cell {
+    min-height: 86px;
+    padding: 5px 6px;
+  }
+}
+
+/* 3-Zone Track Shading (#1.4) */
+.track-cell.zone-1 { background: #FFFDF5; }
+.track-cell.zone-2 { background: #F1F8FF; }
+.track-cell.zone-3 { background: #FFF0EC; }
+
+/* Wild Wilds override tints */
+.track-cell.space-move-plus  { background: #DDF0FF !important; }
+.track-cell.space-move-minus { background: #FFE2EC !important; }
+.track-cell.space-trip       { background: #ECE5E1 !important; }
+.track-cell.space-star       { background: #FFF8C4 !important; }
+.track-cell.space-corner2    { box-shadow: inset 0 0 0 3px #1E88E5; }
+.track-cell.space-finish {
+  background: repeating-conic-gradient(rgba(26,26,46,0.18) 0% 25%, #FFF8DC 0% 50%) 50% / 14px 14px !important;
+}
+
+/* Serpentine Corridor Walls (#1.2) */
+.track-cell.wall-bottom {
+  border-bottom: 4px solid var(--ink) !important;
+}
+.track-cell.open-bottom {
+  border-bottom: 2px dashed rgba(26, 26, 46, 0.28) !important;
+}
+.track-cell.open-right {
+  border-right: 1.5px dashed rgba(26, 26, 46, 0.22) !important;
+}
+
+/* Giant Centered Low-Contrast Watermark Number (#1.1) */
+.cell-watermark {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: 'Fredoka', 'Noto Sans TC', sans-serif;
+  font-size: 2.15rem;
+  font-weight: 900;
+  color: rgba(26, 26, 46, 0.11);
+  pointer-events: none;
+  user-select: none;
+  z-index: 0;
+  line-height: 1;
+}
+
+@media (min-width: 640px) {
+  .cell-watermark {
+    font-size: 2.9rem;
+  }
+}
+
+.track-cell.zone-3 .cell-watermark {
+  color: rgba(229, 57, 53, 0.14);
+}
+.track-cell.space-finish .cell-watermark {
+  color: rgba(26, 26, 46, 0.2);
+}
+
+/* Corner Flow Arrow (#1.3) */
+.cell-flow-arrow {
+  position: absolute;
+  top: 2px;
+  right: 4px;
+  font-size: 0.7rem;
+  font-weight: 900;
+  color: rgba(26, 26, 46, 0.35);
+  z-index: 1;
+  pointer-events: none;
+}
+
+.cell-flow-arrow.is-turn {
+  color: var(--red);
+  font-size: 0.85rem;
+  background: rgba(255, 214, 0, 0.85);
+  border-radius: 6px;
+  padding: 0 3px;
+  border: 1.5px solid var(--ink);
+}
+
+/* Tokens stay strictly above watermark */
+.cell-tokens {
+  position: relative;
+  z-index: 2;
+  min-height: 30px;
+  margin-top: 8px;
+}
+
+/* Smart Multi-Token Auto-Shrink (#1.7) */
+.cell-tokens.crowded .token {
+  width: 22px;
+  height: 22px;
+  font-size: 0.78rem;
+  border-width: 2px;
+}
+
+@media (min-width: 640px) {
+  .cell-tokens.crowded .token {
+    width: 27px;
+    height: 27px;
+    font-size: 0.95rem;
+  }
+}
+
+/* Bottom Wild Wilds Hazard Pill (#1.9) */
+.cell-hazard-pill {
+  position: relative;
+  z-index: 2;
+  font-size: 0.62rem;
+  font-weight: 900;
+  text-align: center;
+  background: rgba(255, 255, 255, 0.92);
+  border: 1.5px solid var(--ink);
+  border-radius: 999px;
+  padding: 0 4px;
+  margin: 2px auto 0;
+  width: fit-content;
+  line-height: 1.25;
+}
+
+/* Target Preview Highlight (#1.5) & Movement Trail Glow (#1.6) */
+.track-cell.cell-preview {
+  box-shadow: inset 0 0 0 3.5px #00C853 !important;
+  animation: previewPulse 0.9s infinite alternate;
+}
+
+@keyframes previewPulse {
+  from { filter: brightness(1); }
+  to   { filter: brightness(1.08); background-color: #C8E6C9; }
+}
+
+.track-cell.cell-trail::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: var(--trail-color, rgba(255, 214, 0, 0.35));
+  opacity: 0.38;
+  pointer-events: none;
+  z-index: 1;
+  animation: trailFade 1.2s ease-out forwards;
+}
+
+@keyframes trailFade {
+  0%   { opacity: 0.55; }
+  100% { opacity: 0; }
+}
+
+/* Team Mode UI (#2) */
+.team-vs-bar {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.team-vs-card {
+  border: 3px solid var(--ink);
+  border-radius: 14px;
+  padding: 8px 10px;
+  box-shadow: var(--shadow-sm);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.team-vs-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-weight: 900;
+  font-size: 0.9rem;
+}
+
+.team-vs-score {
+  font-size: 1.2rem;
+  font-weight: 900;
+}
+
+.token.has-team {
+  box-shadow: 0 0 0 2.5px #fff, 0 0 0 5px var(--team-color, var(--ink)), 2px 3px 0 var(--ink);
+}
+
+.team-chip-btn {
+  border: 2px solid var(--ink);
+  border-radius: 999px;
+  padding: 3px 9px;
+  font-weight: 900;
+  font-size: 0.78rem;
+  cursor: pointer;
+  background: #fff;
+}
+
+.team-chip-btn.active {
+  color: #fff;
+}
+
+.comic-banner.kind-team {
+  background: #1A1A2E;
+  color: #FFD600;
+  border-color: #FFD600;
+}
