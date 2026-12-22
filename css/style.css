@@ -1380,3 +1380,144 @@ body.tv-mode .thumb-bar {
   color: #FFD600;
   border-color: #FFD600;
 }
+
+
+/* =========================================================
+   V4 BOSS MODE (3v1: 12 Laps vs 4 Laps) STYLES
+   ========================================================= */
+
+.boss-hud {
+  background: linear-gradient(135deg, #1A1A2E 0%, #311B92 100%);
+  color: #fff;
+  border: 3.5px solid var(--ink);
+  border-radius: 16px;
+  box-shadow: var(--shadow);
+  padding: 12px 14px;
+  margin-bottom: 10px;
+}
+
+.boss-bars {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.boss-bar-box {
+  background: rgba(255, 255, 255, 0.1);
+  border: 2px solid rgba(255, 255, 255, 0.25);
+  border-radius: 12px;
+  padding: 7px 10px;
+}
+
+.boss-bar-label {
+  display: flex;
+  justify-content: space-between;
+  font-weight: 900;
+  font-size: 0.84rem;
+  margin-bottom: 5px;
+}
+
+.boss-progress-bg {
+  height: 12px;
+  background: rgba(0, 0, 0, 0.45);
+  border-radius: 999px;
+  overflow: hidden;
+  border: 1.5px solid rgba(255, 255, 255, 0.35);
+}
+
+.boss-progress-fill-team {
+  height: 100%;
+  background: linear-gradient(90deg, #00E676, #00B0FF);
+  transition: width 0.35s ease;
+}
+
+.boss-progress-fill-boss {
+  height: 100%;
+  background: linear-gradient(90deg, #FF5252, #D500F9);
+  transition: width 0.35s ease;
+}
+
+.boss-skill-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.boss-skill-chip {
+  font-size: 0.72rem;
+  font-weight: 800;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.15);
+  border: 1.5px solid rgba(255, 255, 255, 0.35);
+  color: #fff;
+}
+
+.boss-skill-chip.ready {
+  background: #FFD600;
+  color: var(--ink);
+  border-color: #fff;
+}
+
+/* Giant Glowing Boss Token */
+.token.is-boss {
+  width: 36px;
+  height: 36px;
+  font-size: 1.35rem;
+  box-shadow: 0 0 0 2.5px #FFD600, 0 0 12px #D500F9, 2px 3px 0 var(--ink);
+  z-index: 6;
+}
+
+@media (min-width: 640px) {
+  .token.is-boss {
+    width: 44px;
+    height: 44px;
+    font-size: 1.65rem;
+  }
+}
+
+/* Phase 2 Enraged Mode */
+body.boss-enraged .topbar {
+  background: linear-gradient(90deg, #880E4F, #B71C1C);
+}
+
+body.boss-enraged #race-panel {
+  border-color: #D50000;
+  box-shadow: 0 0 0 3px #FF5252, 5px 5px 0 var(--ink);
+}
+
+.enrage-pill {
+  background: #D50000;
+  color: #FFD600;
+  border: 2px solid #FFD600;
+  border-radius: 999px;
+  padding: 2px 10px;
+  font-size: 0.74rem;
+  font-weight: 900;
+  animation: pulseDot 0.9s infinite;
+}
+
+/* Boss Lobby Card */
+.boss-select-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.boss-preset-card {
+  background: #fff;
+  border: 2.5px solid var(--ink);
+  border-radius: 12px;
+  padding: 8px;
+  cursor: pointer;
+  font-size: 0.78rem;
+  box-shadow: var(--shadow-sm);
+}
+
+.boss-preset-card.active {
+  background: #F3E5F5;
+  border-color: #7B1FA2;
+  box-shadow: 0 0 0 2.5px #7B1FA2, var(--shadow-sm);
+}

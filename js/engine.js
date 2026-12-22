@@ -19,7 +19,7 @@
   }
 
   function emptyStats() {
-    return { trips: 0, sixes: 0, ones: 0, powers: 0, eliminated: 0, stepsMoved: 0 };
+    return { trips: 0, sixes: 0, ones: 0, powers: 0, eliminated: 0, stepsMoved: 0, lapsCompleted: 0, bossHitsTaken: 0 };
   }
 
   class MagicalAthleteEngine {
@@ -38,9 +38,12 @@
         totalRaces: 4,
         trackPreset: 'standard', // 'standard' | 'all_wild' | 'all_mild'
         doubleRacerMode: false,  // Official 2-Player Double-Racer Variant
-        teamMode: 'free',        // 'free' | '2v2' | '2v2v2' | '3v3'
+        teamMode: 'free',        // 'free' | '2v2' | '2v2v2' | '3v3' | 'boss'
         friendlyFire: false,     // false = 🤝 友軍保護, true = 😈 六親不認
         sweepBonus: true,        // 🔥 同隊包辦 1+2 名額外 +2 團隊分
+        bossPlayerId: null,      // playerId of the Boss in 3v1 Boss Mode
+        bossPreset: 'elephant',  // 'elephant' | 'banana_rex' | 'mega_mouth' | 'random'
+        bossState: null,         // { preset, bossLaps, bossTargetLaps:4, teamLaps, teamTargetLaps:12, enraged, activeCd, ultCharge, ultMax:3, doubleThisTurn, winner }
         teams: this.createDefaultTeams(),
         players: [],    // { id, name, color, teamId, isAI, aiTakeover, isHost, connected, score, goldCount, silverCount, bonusPts, hand: [], used: [], stats }
         deck: [],
@@ -51,7 +54,7 @@
         racersPerPlayer: 1,
         selections: {}, // playerId -> [racerId, ...]
         beforeRaceQueue: [], // [{ racerKey, playerId, powerId, options }]
-        racers: [],     // { key, playerId, slot, racerId, effectiveId, pos, tripped, eliminated, finishedRank, turnStartPos, mastermindTarget, sisyphusChips }
+        racers: [],     // { key, playerId, slot, isBoss, canSwap, racerId, effectiveId, pos, tripped, eliminated, finishedRank, turnStartPos, mastermindTarget, sisyphusChips }
         turnOrder: [],  // array of racer.key
         currentTurnIdx: 0,
         nextTurnOverride: null, // racer.key
@@ -103,7 +106,11 @@
       this.pushEvent(icon, text, kind, extra);
     }
 
-    // --- TEAM HELPERS ---
+    // --- TEAM & BOSS HELPERS ---
+    isBossMode() {
+      return this.state.teamMode === 'boss';
+    }
+
     getActiveTeamIds() {
       if (this.state.teamMode === '2v2v2') return ['A', 'B', 'C'];
       if (this.state.teamMode === '2v2' || this.state.teamMode === '3v3') return ['A', 'B'];
@@ -118,6 +125,9 @@
 
     areTeammates(pid1, pid2) {
       if (this.state.teamMode === 'free' || pid1 === pid2) return false;
+      if (this.state.teamMode === 'boss') {
+        return pid1 !== this.state.bossPlayerId && pid2 !== this.state.bossPlayerId;
+      }
       const p1 = this.getPlayer(pid1);
       const p2 = this.getPlayer(pid2);
       return !!(p1 && p2 && p1.teamId && p1.teamId === p2.teamId);
@@ -131,15 +141,45 @@
 
     setTeamMode(mode) {
       if (this.state.phase !== 'LOBBY') return;
-      const valid = ['free', '2v2', '2v2v2', '3v3'];
+      const valid = ['free', '2v2', '2v2v2', '3v3', 'boss'];
       if (!valid.includes(mode)) return;
       this.state.teamMode = mode;
       if (mode === 'free') {
+        this.state.bossPlayerId = null;
         this.state.players.forEach(p => { p.teamId = null; });
+      } else if (mode === 'boss') {
+        this.state.doubleRacerMode = false;
+        this.state.friendlyFire = false;
+        const pick = this.state.players.find(p => p.id === this.state.bossPlayerId) || this.state.players[this.state.players.length - 1];
+        this.setBossPlayer(pick ? pick.id : null, true);
       } else {
+        this.state.bossPlayerId = null;
         this.state.doubleRacerMode = false;
         this.autoAssignTeams(false);
       }
+      this.emit();
+    }
+
+    setBossPlayer(playerId, silent = false) {
+      if (this.state.phase !== 'LOBBY') return;
+      this.state.bossPlayerId = playerId;
+      this.state.players.forEach(p => {
+        p.teamId = p.id === playerId ? 'BOSS' : 'A';
+      });
+      if (!silent) this.emit();
+    }
+
+    randomizeBoss() {
+      if (this.state.phase !== 'LOBBY' || this.state.teamMode !== 'boss' || this.state.players.length === 0) return;
+      const pick = this.state.players[Math.floor(Math.random() * this.state.players.length)];
+      this.setBossPlayer(pick.id, false);
+    }
+
+    setBossPreset(presetId) {
+      if (this.state.phase !== 'LOBBY') return;
+      const valid = ['elephant', 'banana_rex', 'mega_mouth', 'random'];
+      if (!valid.includes(presetId)) return;
+      this.state.bossPreset = presetId;
       this.emit();
     }
 
@@ -154,12 +194,17 @@
 
     randomizeTeams() {
       if (this.state.phase !== 'LOBBY' || this.state.teamMode === 'free') return;
+      if (this.state.teamMode === 'boss') {
+        this.randomizeBoss();
+        return;
+      }
       this.autoAssignTeams(true);
       this.emit();
     }
 
     setPlayerTeam(playerId, teamId) {
       if (this.state.phase !== 'LOBBY' || this.state.teamMode === 'free') return false;
+      if (this.state.teamMode === 'boss') return false;
       const tids = this.getActiveTeamIds();
       if (!tids.includes(teamId)) return false;
       const p = this.getPlayer(playerId);
@@ -319,6 +364,7 @@
     // --- START GAME -> SNAKE DRAFT ---
     startGame() {
       if (this.state.players.length < 2) return false;
+      const isBoss = this.isBossMode();
       const isDouble = this.state.doubleRacerMode && this.state.players.length === 2 && this.state.teamMode === 'free';
       this.state.racersPerPlayer = isDouble ? 2 : 1;
 
@@ -338,7 +384,44 @@
       this.state.logs = [];
       this.state.recentEvents = [];
       this.state.mvpAwards = null;
+      this.state.bossState = null;
       this.state.deck = shuffle(window.MA_RACERS.map(r => r.id));
+
+      if (isBoss) {
+        // Ensure valid bossPlayerId
+        if (!this.state.players.some(p => p.id === this.state.bossPlayerId)) {
+          this.state.bossPlayerId = this.state.players[this.state.players.length - 1].id;
+        }
+        this.state.players.forEach(p => {
+          p.teamId = p.id === this.state.bossPlayerId ? 'BOSS' : 'A';
+        });
+        const bossKeys = Object.keys(window.MA_BOSSES);
+        const chosenPreset = this.state.bossPreset === 'random'
+          ? bossKeys[Math.floor(Math.random() * bossKeys.length)]
+          : (window.MA_BOSSES[this.state.bossPreset] ? this.state.bossPreset : 'elephant');
+        const bossDef = window.MA_BOSSES[chosenPreset];
+
+        this.state.bossState = {
+          preset: chosenPreset,
+          bossLaps: 0,
+          bossTargetLaps: 4,
+          teamLaps: 0,
+          teamTargetLaps: 12,
+          enraged: false,
+          activeCd: 0,
+          ultCharge: 1,
+          ultMax: 3,
+          doubleThisTurn: false,
+          winner: null
+        };
+
+        const challengers = shuffle(this.state.players.filter(p => p.id !== this.state.bossPlayerId).map(p => p.id));
+        this.state.draftOrderBase = challengers;
+        this.startDraftRound(1, challengers);
+        this.addLog(`👹 BOSS 戰開幕！大魔王 ${bossDef.emoji}${bossDef.name} 降臨！挑戰者招募隊伍準備搶 12 圈！`, '👹');
+        this.emit();
+        return true;
+      }
 
       // Build interleaved team draft order when in team mode (e.g. A1, B1, A2, B2)
       let orderIds = [];
@@ -351,7 +434,6 @@
         for (let i = 0; i < maxLen; i++) {
           buckets.forEach(b => { if (b[i]) orderIds.push(b[i]); });
         }
-        // Append any unassigned player safely
         this.state.players.forEach(p => { if (!orderIds.includes(p.id)) orderIds.push(p.id); });
       } else {
         orderIds = shuffle(this.state.players.map(p => p.id));
@@ -370,8 +452,6 @@
     startDraftRound(roundNum, baseOrder) {
       const n = baseOrder.length;
       const isDouble = this.state.racersPerPlayer === 2;
-      // Normal: 2 picks per player per round (2 rounds for 4 races, 1 round for 2 races)
-      // Double 2P: 4 picks per player per round (8 cards shown: A,B,B,A,A,B,B,A) -> 2 rounds = 8 racers each (1 round = 4 for quick 2 races)
       const picksPerPlayer = isDouble ? 4 : 2;
       const poolSize = Math.min(n * picksPerPlayer, this.state.deck.length);
       const pool = this.state.deck.splice(0, poolSize);
@@ -381,7 +461,7 @@
       this.state.phase = 'DRAFT';
       this.state.draft = {
         round: roundNum,
-        totalRounds: this.state.totalRaces / 2,
+        totalRounds: this.isBossMode() ? 2 : (this.state.totalRaces / 2),
         baseOrder,
         pool,
         order: snakeOrder,
@@ -397,6 +477,7 @@
         this.runAIDraftPick(pid);
       } else if (st.phase === 'SELECT_RACER') {
         st.players.forEach(p => {
+          if (this.isBossMode() && p.id === st.bossPlayerId) return;
           const picked = st.selections[p.id] || [];
           if (picked.length < st.racersPerPlayer) {
             const avail = p.hand.filter(id => !p.used.includes(id) && !picked.includes(id));
@@ -436,6 +517,12 @@
           break;
         case 'USE_BEFORE_MAIN':
           this.doBeforeMainPower(playerId, action.payload);
+          break;
+        case 'USE_BOSS_SKILL':
+          this.doBossSkill(playerId, action.skillType);
+          break;
+        case 'SWAP_RACER':
+          this.doSwapRacer(playerId, action.racerId);
           break;
         case 'SKIP_BEFORE_MAIN':
           this.doSkipBeforeMain(playerId);
@@ -477,7 +564,7 @@
 
       d.pickIndex++;
       if (d.pickIndex >= d.order.length) {
-        const needed = this.state.totalRaces * this.state.racersPerPlayer;
+        const needed = this.isBossMode() ? 4 : (this.state.totalRaces * this.state.racersPerPlayer);
         if (player.hand.length < needed && d.round < d.totalRounds) {
           const nextBase = d.baseOrder.slice(1).concat(d.baseOrder[0]);
           this.startDraftRound(d.round + 1, nextBase);
@@ -502,11 +589,16 @@
       this.state.selections = {};
       this.state.players.forEach(p => { this.state.selections[p.id] = []; });
       const trackName = window.MA_TRACKS[trackId].name;
-      this.addLog(`🏁 第 ${raceCfg.raceNum} 場比賽（${trackName}）— 請秘密派出 ${this.state.racersPerPlayer} 名選手！`, '🏁');
+      if (this.isBossMode()) {
+        this.addLog(`👹 BOSS 戰（${trackName}）— 3 位挑戰者請派出首發選手！（過圈可自由換角接力）`, '👹');
+      } else {
+        this.addLog(`🏁 第 ${raceCfg.raceNum} 場比賽（${trackName}）— 請秘密派出 ${this.state.racersPerPlayer} 名選手！`, '🏁');
+      }
     }
 
     doSelectRacer(playerId, racerId) {
       if (this.state.phase !== 'SELECT_RACER') return;
+      if (this.isBossMode() && playerId === this.state.bossPlayerId) return;
       const player = this.getPlayer(playerId);
       if (!player) return;
       if (!player.hand.includes(racerId) || player.used.includes(racerId)) return;
@@ -518,7 +610,10 @@
       list.push(racerId);
       this.state.selections[playerId] = list;
 
-      const allReady = this.state.players.every(p => (this.state.selections[p.id] || []).length >= this.state.racersPerPlayer);
+      const requiredPlayers = this.isBossMode()
+        ? this.state.players.filter(p => p.id !== this.state.bossPlayerId)
+        : this.state.players;
+      const allReady = requiredPlayers.every(p => (this.state.selections[p.id] || []).length >= this.state.racersPerPlayer);
       if (allReady) {
         this.setupRaceFromSelections();
       }
@@ -526,22 +621,19 @@
     }
 
     setupRaceFromSelections() {
-      const basePlayers = this.state.nextRacePlayerOrder || this.state.draftOrderBase || this.state.players.map(p => p.id);
       const racers = [];
 
-      // Interleave slots so in 2P double-racer mode: P1#1, P2#1, P1#2, P2#2
-      for (let slot = 0; slot < this.state.racersPerPlayer; slot++) {
-        basePlayers.forEach(pid => {
-          const p = this.getPlayer(pid);
-          if (!p) return;
-          const rid = (this.state.selections[pid] || [])[slot];
+      if (this.isBossMode()) {
+        const challengers = this.state.players.filter(p => p.id !== this.state.bossPlayerId);
+        challengers.forEach(p => {
+          const rid = (this.state.selections[p.id] || [])[0];
           if (!rid) return;
-          p.used.push(rid);
-          const key = this.state.racersPerPlayer > 1 ? `${pid}#${slot + 1}` : pid;
           racers.push({
-            key,
-            playerId: pid,
-            slot: slot + 1,
+            key: p.id,
+            playerId: p.id,
+            slot: 1,
+            isBoss: false,
+            canSwap: false,
             racerId: rid,
             effectiveId: rid,
             pos: 0,
@@ -553,6 +645,52 @@
             sisyphusChips: rid === 'sisyphus' ? 4 : 0
           });
         });
+        const bossPlayer = this.getPlayer(this.state.bossPlayerId);
+        const bossPreset = this.state.bossState.preset;
+        racers.push({
+          key: bossPlayer.id,
+          playerId: bossPlayer.id,
+          slot: 1,
+          isBoss: true,
+          canSwap: false,
+          racerId: 'boss_' + bossPreset,
+          effectiveId: 'boss_' + bossPreset,
+          pos: 0,
+          tripped: false,
+          eliminated: false,
+          finishedRank: null,
+          turnStartPos: 0,
+          mastermindTarget: null,
+          sisyphusChips: 0
+        });
+      } else {
+        const basePlayers = this.state.nextRacePlayerOrder || this.state.draftOrderBase || this.state.players.map(p => p.id);
+        for (let slot = 0; slot < this.state.racersPerPlayer; slot++) {
+          basePlayers.forEach(pid => {
+            const p = this.getPlayer(pid);
+            if (!p) return;
+            const rid = (this.state.selections[pid] || [])[slot];
+            if (!rid) return;
+            p.used.push(rid);
+            const key = this.state.racersPerPlayer > 1 ? `${pid}#${slot + 1}` : pid;
+            racers.push({
+              key,
+              playerId: pid,
+              slot: slot + 1,
+              isBoss: false,
+              canSwap: false,
+              racerId: rid,
+              effectiveId: rid,
+              pos: 0,
+              tripped: false,
+              eliminated: false,
+              finishedRank: null,
+              turnStartPos: 0,
+              mastermindTarget: null,
+              sisyphusChips: rid === 'sisyphus' ? 4 : 0
+            });
+          });
+        }
       }
 
       this.state.racers = racers;
@@ -564,12 +702,17 @@
 
       const revealStr = racers.map(r => {
         const p = this.getPlayer(r.playerId);
+        if (r.isBoss) {
+          const b = window.MA_BOSSES[this.state.bossState.preset];
+          return `👹${p.name}:${b.emoji}${b.name}`;
+        }
         const def = window.MA_RACER_MAP[r.racerId];
         return `${p.name}:${def.emoji}${def.name}`;
       }).join(' vs ');
       this.addLog(`🎺 參賽選手揭曉！${revealStr}`, '🎺');
 
       racers.forEach(r => {
+        if (r.isBoss) return;
         const p = this.getPlayer(r.playerId);
         if (r.racerId === 'sisyphus') {
           p.bonusPts += 4;
@@ -590,7 +733,7 @@
           }
           this.state.beforeRaceQueue.push({ racerKey: r.key, playerId: r.playerId, powerId: 'twin', options: opts });
         }
-        if (r.racerId === 'mastermind') {
+        if (r.racerId === 'mastermind' && !this.isBossMode()) {
           const targets = racers.filter(o => o.key !== r.key).map(o => o.key);
           this.state.beforeRaceQueue.push({ racerKey: r.key, playerId: r.playerId, powerId: 'mastermind', options: targets });
         }
@@ -627,9 +770,7 @@
       } else if (item.powerId === 'mastermind') {
         racer.mastermindTarget = choice;
         const tr = this.getRacer(choice);
-        const tp = this.getPlayer(tr.playerId);
-        const td = window.MA_RACER_MAP[tr.racerId];
-        this.addLog(`🧠 幕後黑手 (${player.name}) 預測 ${td.emoji} ${tp.name} 會奪冠！`, '🧠', 'power');
+        this.addLog(`🧠 幕後黑手 (${player.name}) 預測 ${this.labelOf(tr)} 會奪冠！`, '🧠', 'power');
       }
 
       this.state.beforeRaceQueue.shift();
@@ -685,8 +826,12 @@
 
     labelOf(racer) {
       const p = this.getPlayer(racer.playerId);
+      if (racer.isBoss) {
+        const b = window.MA_BOSSES[this.state.bossState?.preset || 'elephant'];
+        return `👹${p.name}(${b.name})`;
+      }
       const def = window.MA_RACER_MAP[racer.racerId];
-      return this.state.racersPerPlayer > 1 ? `${p.name}(${def.name})` : p.name;
+      return this.state.racersPerPlayer > 1 ? `${p.name}(${def ? def.name : ''})` : p.name;
     }
 
     // --- TURN LIFECYCLE ---
@@ -708,6 +853,16 @@
       this.state.beforeMainUsed = false;
       this.state.pendingRoll = null;
       this.state.geniusGuess = null;
+
+      // BOSS TURN START: tick cooldown & charge ult
+      if (racer.isBoss && this.state.bossState) {
+        const bs = this.state.bossState;
+        if (bs.activeCd > 0) bs.activeCd--;
+        if (bs.ultCharge < bs.ultMax) bs.ultCharge++;
+        bs.doubleThisTurn = false;
+        this.state.turnStage = this.hasAvailableBeforeMain(racer) ? 'BEFORE_MAIN' : 'CHOOSE_MAIN';
+        return;
+      }
 
       const power = this.getEffectivePower(racer);
 
@@ -741,6 +896,10 @@
     }
 
     hasAvailableBeforeMain(racer) {
+      if (racer.isBoss && this.state.bossState) {
+        const bs = this.state.bossState;
+        return bs.activeCd === 0 || bs.ultCharge >= bs.ultMax;
+      }
       const power = this.getEffectivePower(racer);
       const others = this.getActiveRacers().filter(o => o.key !== racer.key);
       if (others.length === 0) return false;
@@ -749,6 +908,100 @@
       if (power === 'duelist') return others.some(o => o.pos === racer.pos);
       if (power === 'third_wheel') return this.getTwoRacerSpaces(racer.key).length > 0;
       return false;
+    }
+
+    doSwapRacer(playerId, newRacerId) {
+      if (this.state.phase !== 'RACE' || !this.isBossMode()) return;
+      const racer = this.getCurrentRacer();
+      if (!racer || racer.isBoss || racer.playerId !== playerId || !racer.canSwap) return;
+      const player = this.getPlayer(playerId);
+      if (!player || !player.hand.includes(newRacerId)) return;
+
+      racer.racerId = newRacerId;
+      racer.effectiveId = newRacerId;
+      racer.canSwap = false;
+      const def = window.MA_RACER_MAP[newRacerId];
+      this.addLog(`🔄 ${player.name} 接力換上 ${def.emoji} ${def.name} 繼續衝刺！`, def.emoji, 'power');
+      this.emit();
+    }
+
+    doBossSkill(playerId, skillType) {
+      if (this.state.phase !== 'RACE' || !this.isBossMode() || !this.state.bossState) return;
+      const racer = this.getCurrentRacer();
+      if (!racer || !racer.isBoss || racer.playerId !== playerId) return;
+      const bs = this.state.bossState;
+      const bossDef = window.MA_BOSSES[bs.preset];
+      const bossPlayer = this.getPlayer(playerId);
+      const challengers = this.getActiveRacers().filter(r => !r.isBoss);
+
+      if (skillType === 'active') {
+        if (bs.activeCd > 0) return;
+        bs.activeCd = bs.enraged ? 1 : 2;
+        bossPlayer.stats.powers++;
+
+        if (bs.preset === 'elephant') {
+          this.addLog(`🌀 魔術大象王發動【空間黑洞】！全場挑戰者倒退 3 格！`, '🌀', 'power');
+          challengers.forEach(c => {
+            this.getPlayer(c.playerId).stats.bossHitsTaken++;
+            this.moveRacerBy(c, -3, { isMain: false, chain: 1 });
+          });
+        } else if (bs.preset === 'banana_rex') {
+          const leader = challengers.slice().sort((a, b) => b.pos - a.pos)[0];
+          if (leader) {
+            leader.tripped = true;
+            const lp = this.getPlayer(leader.playerId);
+            lp.stats.trips++;
+            lp.stats.bossHitsTaken++;
+            this.addLog(`🌋 香蕉暴龍王發動【地震震波】！震倒領先者 ${this.labelOf(leader)} 並退 2 格！`, '🌋', 'trip');
+            this.moveRacerBy(leader, -2, { isMain: false, chain: 1 });
+          }
+        } else if (bs.preset === 'mega_mouth') {
+          const leader = challengers.slice().sort((a, b) => b.pos - a.pos)[0];
+          if (leader) {
+            const fromPos = leader.pos;
+            leader.pos = racer.pos;
+            leader.tripped = true;
+            const lp = this.getPlayer(leader.playerId);
+            lp.stats.trips++;
+            lp.stats.bossHitsTaken++;
+            this.addLog(`🧲 遠古大嘴王發動【隔空吞吸】！把 ${this.labelOf(leader)} 吸回第 ${racer.pos} 格並絆倒！`, '🧲', 'trip', { racerKey: leader.key, fromPos, toPos: racer.pos });
+          }
+        }
+      } else if (skillType === 'ult') {
+        if (bs.ultCharge < bs.ultMax) return;
+        bs.ultCharge = 0;
+        bossPlayer.stats.powers++;
+
+        if (bs.preset === 'elephant') {
+          bs.doubleThisTurn = true;
+          this.addLog(`⚡ 魔術大象王開啟大招【雙倍瞬移】！本回合步數 ×2！`, '⚡', 'power');
+        } else if (bs.preset === 'banana_rex') {
+          const ahead = challengers.filter(c => c.pos > racer.pos);
+          this.addLog(`☄️ 香蕉暴龍王大招【香蕉流星雨】！前方挑戰者全滑倒退 2 格，魔王衝刺 +4 格！`, '☄️', 'trip');
+          ahead.forEach(c => {
+            c.tripped = true;
+            const cp = this.getPlayer(c.playerId);
+            cp.stats.trips++;
+            cp.stats.bossHitsTaken++;
+            this.moveRacerBy(c, -2, { isMain: false, chain: 1 });
+          });
+          this.moveRacerBy(racer, 4, { isMain: false, chain: 1 });
+        } else if (bs.preset === 'mega_mouth') {
+          const nearby = challengers.filter(c => Math.abs(c.pos - racer.pos) <= 6);
+          this.addLog(`🕳️ 遠古大嘴王大招【終極吞噬】！6 格內挑戰者全吞回起點，魔王前進 +5 格！`, '🕳️', 'eliminate');
+          nearby.forEach(c => {
+            const fromPos = c.pos;
+            c.pos = 0;
+            this.getPlayer(c.playerId).stats.bossHitsTaken++;
+            this.pushEvent('👄', `${this.labelOf(c)} 被吞回起點！`, 'move', { racerKey: c.key, playerId: c.playerId, fromPos, toPos: 0 });
+          });
+          this.moveRacerBy(racer, 5, { isMain: false, chain: 1 });
+        }
+      }
+
+      if (this.state.phase !== 'RACE') { this.emit(); return; }
+      this.state.turnStage = 'CHOOSE_MAIN';
+      this.emit();
     }
 
     getTwoRacerSpaces(excludeKey) {
@@ -1032,6 +1285,27 @@
       }
 
       let steps = die;
+
+      // BOSS PASSIVES & ULT DOUBLE
+      if (this.isBossMode() && this.state.bossState) {
+        const bs = this.state.bossState;
+        if (racer.isBoss) {
+          if (bs.preset === 'elephant' && (die === 1 || die === 2)) {
+            steps = 5;
+            this.addLog(`🎩 魔術金骰發動！${die} 自動變成 5 格！`, '🎩', 'power');
+          }
+          if (bs.preset === 'banana_rex') {
+            steps += 1;
+          }
+          if (bs.doubleThisTurn) {
+            steps *= 2;
+            bs.doubleThisTurn = false;
+          }
+        } else if (bs.preset === 'mega_mouth') {
+          steps = Math.max(1, steps - 1);
+        }
+      }
+
       if (power === 'alchemist' && (die === 1 || die === 2)) {
         steps = 4;
         player.stats.powers++;
@@ -1062,7 +1336,9 @@
       const gunks = this.getActiveRacers().filter(
         r => this.getEffectivePower(r) === 'gunk' && r.key !== racer.key && !this.shouldProtectTeammate(r, racer)
       );
-      if (gunks.length > 0) steps = Math.max(0, steps - gunks.length);
+      if (gunks.length > 0 && !(racer.isBoss && this.state.bossState?.preset === 'mega_mouth')) {
+        steps = Math.max(0, steps - gunks.length);
+      }
 
       steps = Math.max(0, steps);
       this.moveRacerBy(racer, steps, { isMain: true, chain: 1 });
@@ -1135,7 +1411,8 @@
 
       if (racer.pos >= track.length) {
         this.handleFinish(racer);
-        if (this.checkRaceEnd()) return;
+        if (this.checkRaceEnd() || this.state.phase !== 'RACE') return;
+        if (this.isBossMode()) return; // Reset to Start 0 for next lap!
       }
 
       if (targetPos > startPos) {
@@ -1154,9 +1431,11 @@
         }
 
         passed.forEach(pr => {
-          if (this.getEffectivePower(pr) === 'banana' && !racer.eliminated && racer.finishedRank === null && !this.shouldProtectTeammate(pr, racer)) {
+          const isBananaBoss = pr.isBoss && this.state.bossState?.preset === 'banana_rex';
+          if ((this.getEffectivePower(pr) === 'banana' || isBananaBoss) && !racer.eliminated && racer.finishedRank === null && !this.shouldProtectTeammate(pr, racer)) {
             racer.tripped = true;
             player.stats.trips++;
+            if (isBananaBoss) player.stats.bossHitsTaken++;
             this.getPlayer(pr.playerId).stats.powers++;
             this.addLog(`🍌 ${this.labelOf(racer)} 踩到 ${this.labelOf(pr)} 的香蕉皮滑倒了！`, '🍌', 'trip');
             this.triggerScoochers(pr.key, chain + 1);
@@ -1176,7 +1455,7 @@
         });
       }
 
-      if (this.checkRaceEnd()) return;
+      if (this.checkRaceEnd() || this.state.phase !== 'RACE') return;
       if (!racer.eliminated && racer.finishedRank === null) {
         this.resolveLandingEffects(racer, opts.isMain, chain);
       }
@@ -1204,7 +1483,7 @@
         }
       }
 
-      if (this.checkRaceEnd()) return;
+      if (this.checkRaceEnd() || this.state.phase !== 'RACE') return;
 
       const onSpace = this.getActiveRacers().filter(o => o.pos === racer.pos);
 
@@ -1227,13 +1506,28 @@
       if (this.getEffectivePower(racer) === 'mouth' && onSpace.length === 2 && racer.pos > 0) {
         const victim = onSpace.find(o => o.key !== racer.key);
         if (victim && !this.shouldProtectTeammate(racer, victim)) {
-          victim.eliminated = true;
-          this.getPlayer(victim.playerId).stats.eliminated++;
           player.stats.powers++;
-          this.state.eliminatedOrder.push(victim.key);
-          this.addLog(`👄 大嘴怪 (${this.labelOf(racer)}) 一口吃掉了 ${this.labelOf(victim)}！`, '👄', 'eliminate');
+          if (this.isBossMode()) {
+            // Boss Mode elimination protection!
+            if (victim.isBoss) {
+              victim.tripped = true;
+              this.getPlayer(victim.playerId).stats.trips++;
+              this.addLog(`👄 大嘴怪狠咬魔王一口！${this.labelOf(victim)} 倒退 6 格並跌倒！`, '👄', 'trip');
+              this.moveRacerBy(victim, -6, { isMain: false, chain: chain + 1 });
+            } else {
+              victim.pos = 0;
+              victim.tripped = true;
+              this.getPlayer(victim.playerId).stats.trips++;
+              this.addLog(`👄 大嘴怪把 ${this.labelOf(victim)} 送回起點並絆倒！`, '👄', 'trip');
+            }
+          } else {
+            victim.eliminated = true;
+            this.getPlayer(victim.playerId).stats.eliminated++;
+            this.state.eliminatedOrder.push(victim.key);
+            this.addLog(`👄 大嘴怪 (${this.labelOf(racer)}) 一口吃掉了 ${this.labelOf(victim)}！`, '👄', 'eliminate');
+          }
           this.triggerScoochers(racer.key, chain + 1);
-          if (this.checkRaceEnd()) return;
+          if (this.checkRaceEnd() || this.state.phase !== 'RACE') return;
         }
       }
 
@@ -1261,7 +1555,68 @@
       });
     }
 
+    triggerBossEnrage() {
+      const bs = this.state.bossState;
+      if (!bs || bs.enraged) return;
+      bs.enraged = true;
+      bs.ultCharge = bs.ultMax;
+      this.state.trackId = 'wild';
+      this.addLog(`🔥 魔王狂暴覺醒（Phase 2）！賽道強制切換為瘋狂模式，魔王大招瞬間蓄滿！`, '🔥', 'eliminate');
+    }
+
+    concludeBossBattle(winnerSide) {
+      const bs = this.state.bossState;
+      bs.winner = winnerSide;
+      this.state.phase = 'GAME_OVER';
+      this.state.mvpAwards = this.computeMvpAwards();
+      if (winnerSide === 'challengers') {
+        this.addLog(`⚔️ 屠龍成功！挑戰者聯軍跑滿 12 圈擊敗大魔王！`, '👑', 'finish');
+      } else {
+        this.addLog(`👹 魔王降臨！BOSS 搶先跑完 4 圈統治搞怪運動會！`, '👹', 'finish');
+      }
+    }
+
     handleFinish(racer) {
+      // BOSS MODE (3v1): 12 Laps vs 4 Laps Loop!
+      if (this.isBossMode() && this.state.bossState) {
+        const bs = this.state.bossState;
+        const player = this.getPlayer(racer.playerId);
+        racer.pos = 0;
+        racer.tripped = false;
+        player.stats.lapsCompleted++;
+
+        if (racer.isBoss) {
+          bs.bossLaps++;
+          bs.ultCharge = bs.ultMax;
+          this.addLog(`👹 ${this.labelOf(racer)} 完成第 ${bs.bossLaps} / ${bs.bossTargetLaps} 圈！怒氣全滿！`, '👹', 'finish');
+          if (bs.bossLaps >= bs.bossTargetLaps) {
+            this.concludeBossBattle('boss');
+            return;
+          }
+          if (!bs.enraged && bs.bossLaps >= 3) {
+            this.triggerBossEnrage();
+          }
+        } else {
+          bs.teamLaps++;
+          racer.canSwap = true;
+          this.addLog(`🏁 ${this.labelOf(racer)} 衝線過圈！（挑戰者 ${bs.teamLaps} / ${bs.teamTargetLaps} 圈）全隊獲得💨順風 +1 格！`, '🏁', 'finish');
+          if (bs.teamLaps >= bs.teamTargetLaps) {
+            this.concludeBossBattle('challengers');
+            return;
+          }
+          if (!bs.enraged && bs.teamLaps >= 6) {
+            this.triggerBossEnrage();
+          }
+          // Tailwind +1 for teammates!
+          this.getActiveRacers().forEach(mate => {
+            if (!mate.isBoss && mate.key !== racer.key) {
+              this.moveRacerBy(mate, 1, { isMain: false, chain: 1 });
+            }
+          });
+        }
+        return;
+      }
+
       if (racer.finishedRank !== null) return;
       const rank = this.state.finishOrder.length + 1;
       racer.finishedRank = rank;
@@ -1281,7 +1636,7 @@
     }
 
     finishTurn(racerKey) {
-      if (this.checkRaceEnd()) return;
+      if (this.checkRaceEnd() || this.state.phase !== 'RACE') return;
 
       const racer = this.getRacer(racerKey);
       if (racer && !racer.eliminated && racer.finishedRank === null) {
@@ -1297,7 +1652,7 @@
         }
       }
 
-      if (this.checkRaceEnd()) return;
+      if (this.checkRaceEnd() || this.state.phase !== 'RACE') return;
 
       if (this.state.nextTurnOverride) {
         const idx = this.state.turnOrder.indexOf(this.state.nextTurnOverride);
@@ -1315,6 +1670,7 @@
 
     checkRaceEnd() {
       if (this.state.phase !== 'RACE') return false;
+      if (this.isBossMode()) return false; // Boss mode ends via concludeBossBattle!
       const active = this.getActiveRacers();
       const finishedCount = this.state.finishOrder.length;
 
@@ -1413,8 +1769,27 @@
         return best && max > 0 ? { player: best, value: max } : null;
       };
 
-      // Team-specific MVP awards
-      if (this.state.teamMode !== 'free') {
+      // Boss Mode MVP awards
+      if (this.isBossMode() && this.state.bossState) {
+        const challengers = ps.filter(p => p.id !== this.state.bossPlayerId);
+        const bossP = this.getPlayer(this.state.bossPlayerId);
+        const topSlayer = challengers.slice().sort((a, b) => b.stats.lapsCompleted - a.stats.lapsCompleted)[0];
+        if (topSlayer && topSlayer.stats.lapsCompleted > 0) {
+          awards.push({ icon: '⚔️', title: '屠龍 MVP', winner: topSlayer.name, detail: `個人貢獻 ${topSlayer.stats.lapsCompleted} 圈` });
+        }
+        const tank = challengers.slice().sort((a, b) => b.stats.bossHitsTaken - a.stats.bossHitsTaken)[0];
+        if (tank && tank.stats.bossHitsTaken > 0) {
+          awards.push({ icon: '🛡️', title: '最強扛傷王', winner: tank.name, detail: `硬扛魔王技能 ${tank.stats.bossHitsTaken} 次` });
+        }
+        if (bossP) {
+          awards.push({
+            icon: '👹',
+            title: this.state.bossState.winner === 'boss' ? '不敗大魔王' : '悲情大魔王',
+            winner: bossP.name,
+            detail: `共跑 ${this.state.bossState.bossLaps} 圈・放招 ${bossP.stats.powers} 次`
+          });
+        }
+      } else if (this.state.teamMode !== 'free') {
         const tids = this.getActiveTeamIds();
         const teamStats = tids.map(tid => {
           const members = ps.filter(p => p.teamId === tid);
@@ -1494,6 +1869,7 @@
       this.state.racers = [];
       this.state.draft = null;
       this.state.raceSummary = null;
+      this.state.bossState = null;
       this.state.mvpAwards = null;
       this.state.logs = [];
       this.state.recentEvents = [];
@@ -1542,7 +1918,10 @@
           this.aiTimer = setTimeout(() => this.runAIDraftPick(pid), 600);
         }
       } else if (st.phase === 'SELECT_RACER') {
-        const pendingAI = st.players.find(p => this.isPlayerBotControlled(p) && (st.selections[p.id] || []).length < st.racersPerPlayer);
+        const pendingAI = st.players.find(p => {
+          if (this.isBossMode() && p.id === st.bossPlayerId) return false;
+          return this.isPlayerBotControlled(p) && (st.selections[p.id] || []).length < st.racersPerPlayer;
+        });
         if (pendingAI) {
           this.aiTimer = setTimeout(() => {
             const picked = st.selections[pendingAI.id] || [];
@@ -1576,6 +1955,34 @@
       if (this.state.phase !== 'RACE' || this.getCurrentRacerKey() !== racerKey) return;
       const racer = this.getRacer(racerKey);
       const pid = racer.playerId;
+
+      // AI BOSS DECISION
+      if (racer.isBoss && this.state.bossState) {
+        const bs = this.state.bossState;
+        if (this.state.turnStage === 'BEFORE_MAIN') {
+          if (bs.ultCharge >= bs.ultMax) {
+            this.doBossSkill(pid, 'ult');
+            return;
+          }
+          if (bs.activeCd === 0) {
+            this.doBossSkill(pid, 'active');
+            return;
+          }
+          this.doSkipBeforeMain(pid);
+          return;
+        }
+        if (this.state.turnStage === 'CHOOSE_MAIN') {
+          if (racer.tripped) { this.doStandUp(pid); return; }
+          this.doRollDice(pid);
+          return;
+        }
+        if (this.state.turnStage === 'AFTER_ROLL') {
+          this.doAfterRollDecision(pid, 'KEEP');
+          return;
+        }
+        return;
+      }
+
       const power = this.getEffectivePower(racer);
 
       if (this.state.turnStage === 'BEFORE_MAIN') {

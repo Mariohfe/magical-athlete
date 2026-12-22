@@ -111,8 +111,52 @@
     }).sort((a, b) => b.total - a.total);
   }
 
+  function renderBossHudHtml(st) {
+    if (!st || st.teamMode !== 'boss' || !st.bossState) return '';
+    const bs = st.bossState;
+    const bossDef = window.MA_BOSSES[bs.preset] || window.MA_BOSSES.elephant;
+    const bossPlayer = st.players.find(p => p.id === st.bossPlayerId);
+    const teamPct = Math.min(100, Math.round((bs.teamLaps / bs.teamTargetLaps) * 100));
+    const bossPct = Math.min(100, Math.round((bs.bossLaps / bs.bossTargetLaps) * 100));
+    const activeReady = bs.activeCd === 0;
+    const ultReady = bs.ultCharge >= bs.ultMax;
+
+    return `
+      <div class="boss-hud">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:6px;">
+          <div style="font-weight:900;font-size:0.96rem;">
+            👹 BOSS 戰：${bossDef.emoji} ${bossDef.name} (${escapeHtml(bossPlayer ? bossPlayer.name : 'BOSS')})
+          </div>
+          ${bs.enraged ? '<span class="enrage-pill">🔥 Phase 2 魔王狂暴中！</span>' : '<span style="font-size:0.74rem;color:#FFD600;font-weight:800;">目標：聯軍 12 圈 vs BOSS 4 圈</span>'}
+        </div>
+        <div class="boss-bars">
+          <div class="boss-bar-box">
+            <div class="boss-bar-label">
+              <span>👥 挑戰者聯軍</span>
+              <span style="color:#00E676;">${bs.teamLaps} / ${bs.teamTargetLaps} 圈</span>
+            </div>
+            <div class="boss-progress-bg"><div class="boss-progress-fill-team" style="width:${teamPct}%;"></div></div>
+          </div>
+          <div class="boss-bar-box">
+            <div class="boss-bar-label">
+              <span>${bossDef.emoji} 大魔王</span>
+              <span style="color:#FF80AB;">${bs.bossLaps} / ${bs.bossTargetLaps} 圈</span>
+            </div>
+            <div class="boss-progress-bg"><div class="boss-progress-fill-boss" style="width:${bossPct}%;"></div></div>
+          </div>
+        </div>
+        <div class="boss-skill-strip">
+          <span class="boss-skill-chip">${bossDef.skills[0].icon} ${bossDef.skills[0].name}(常駐)</span>
+          <span class="boss-skill-chip ${activeReady ? 'ready' : ''}">${bossDef.skills[1].icon} ${bossDef.skills[1].name}${activeReady ? '(就緒!)' : `(CD:${bs.activeCd})`}</span>
+          <span class="boss-skill-chip ${ultReady ? 'ready' : ''}">${bossDef.skills[2].icon} ${bossDef.skills[2].name}(怒氣 ${bs.ultCharge}/${bs.ultMax})</span>
+        </div>
+      </div>
+    `;
+  }
+
   function renderTeamVsBarHtml(st) {
     if (!st || st.teamMode === 'free') return '';
+    if (st.teamMode === 'boss') return renderBossHudHtml(st);
     const standings = getTeamStandings(st);
     return `
       <div class="team-vs-bar">
@@ -138,13 +182,15 @@
       return;
     }
     const me = viewState.players.find(p => p.id === myPlayerId);
-    const inTeam = viewState.teamMode !== 'free' && me && me.teamId;
+    const isBossUser = viewState.teamMode === 'boss' && me && me.id === viewState.bossPlayerId;
+    const inTeam = viewState.teamMode !== 'free' && me && me.teamId && !isBossUser;
+    const emotesToShow = isBossUser ? window.MA_BOSS_TAUNTS : EMOTE_LIST;
 
     emoteDock.classList.remove('hidden');
     emoteDock.innerHTML = `
       ${emoteTrayOpen ? `
         <div class="emote-tray">
-          ${EMOTE_LIST.map(em => `<button class="emote-btn" data-send-emote="${em}">${em}</button>`).join('')}
+          ${emotesToShow.map(em => `<button class="emote-btn" data-send-emote="${em}">${em}</button>`).join('')}
         </div>
         ${inTeam ? `
           <div class="emote-tray" style="flex-wrap:wrap;max-width:260px;border-radius:14px;justify-content:center;">
@@ -154,7 +200,7 @@
         ` : ''}
       ` : ''}
       <button class="btn btn-yellow btn-sm" id="btn-toggle-emote" style="border-radius:999px;padding:7px 12px;">
-        ${emoteTrayOpen ? '✕' : (inTeam ? '😄 表情/暗號' : '😄 表情')}
+        ${emoteTrayOpen ? '✕' : (isBossUser ? '👹 魔王嘲諷' : (inTeam ? '😄 表情/暗號' : '😄 表情'))}
       </button>
     `;
     $('#btn-toggle-emote').onclick = () => {
@@ -548,6 +594,23 @@
     const r = st.racers.find(x => x.key === racerKey);
     if (!r) return;
     const p = st.players.find(x => x.id === r.playerId);
+
+    if (r.isBoss && st.bossState) {
+      const b = window.MA_BOSSES[st.bossState.preset] || window.MA_BOSSES.elephant;
+      openModal(`👹 ${b.emoji} ${b.name} (${escapeHtml(p.name)})`, `
+        <p style="font-weight:800;margin-top:0;color:#7B1FA2;">${b.tagline}</p>
+        <div style="display:flex;flex-direction:column;gap:8px;font-weight:700;">
+          ${b.skills.map(sk => `
+            <div style="padding:8px 10px;border:2px solid var(--ink);border-radius:10px;background:#F3E5F5;">
+              <div><b>${sk.icon} ${sk.name}</b></div>
+              <div style="font-size:0.84rem;color:#333;">${sk.desc}</div>
+            </div>
+          `).join('')}
+        </div>
+      `);
+      return;
+    }
+
     const def = window.MA_RACER_MAP[r.racerId];
     const effId = getClientEffectivePower(st, r);
     const effDef = window.MA_RACER_MAP[effId];
@@ -561,7 +624,7 @@
       const tr = st.racers.find(x => x.key === r.mastermindTarget);
       if (tr) {
         const tp = st.players.find(x => x.id === tr.playerId);
-        const td = window.MA_RACER_MAP[tr.racerId];
+        const td = getRacerDisplay(st, tr);
         extra += `<p><b>🧠 預測冠軍：</b>${td.emoji} ${escapeHtml(tp.name)} (${td.name})</p>`;
       }
     }
@@ -585,7 +648,9 @@
     const track = window.MA_TRACKS[viewState.trackId];
     const sp = track.spaces[spaceNum];
     if (spaceNum === 30) {
-      openModal('🏁 第 30 格 — 終點線', '<p style="font-weight:700;">第 1 名衝線獲得金牌獎盃，第 2 名衝線獲得銀牌並立刻結束本場比賽！（若有死板鬼在場，其他選手必須剛好停在第 30 格）</p>');
+      openModal('🏁 第 30 格 — 終點線', viewState.teamMode === 'boss'
+        ? '<p style="font-weight:700;">BOSS 戰規則：衝過第 30 格即完成 1 圈並傳送回起點繼續跑！挑戰者聯軍合計滿 12 圈勝，BOSS 滿 4 圈勝！</p>'
+        : '<p style="font-weight:700;">第 1 名衝線獲得金牌獎盃，第 2 名衝線獲得銀牌並立刻結束本場比賽！（若有死板鬼在場，其他選手必須剛好停在第 30 格）</p>');
     } else if (sp) {
       openModal(`${sp.icon} 第 ${spaceNum} 格 — ${sp.label}`, `<p style="font-weight:700;">${sp.info}</p>`);
     } else if (spaceNum === 20) {
@@ -595,6 +660,7 @@
 
   // --- RENDER DISPATCHER ---
   function render() {
+    document.body.classList.toggle('boss-enraged', !!(viewState && viewState.bossState && viewState.bossState.enraged));
     renderEmoteDock();
     if (mode === 'home' || !viewState) {
       setThumbBar('');
@@ -750,22 +816,38 @@
     const joinUrl = net ? net.getJoinUrl() : '';
     const presetInfo = window.MA_TRACK_PRESETS[st.trackPreset] || window.MA_TRACK_PRESETS.standard;
     const activeTids = getActiveTeamIdsFromState(st);
+    const isBossMode = st.teamMode === 'boss';
 
     const playersHtml = st.players.map(p => {
       const canRename = isHost && (p.isAI || mode === 'local');
       const canPickTeam = activeTids.length > 0 && (isHost || p.id === myPlayerId);
-      const teamChipsHtml = canPickTeam ? activeTids.map(tid => {
-        const t = st.teams[tid];
-        const active = p.teamId === tid;
-        return `<button class="team-chip-btn ${active ? 'active' : ''}"
-                  style="${active ? `background:${t.color};` : ''}"
-                  data-set-team="${p.id}|${tid}">${t.badge}</button>`;
-      }).join('') : (p.teamId && st.teams[p.teamId]
-        ? `<span class="badge" style="background:${st.teams[p.teamId].color};color:#fff;">${st.teams[p.teamId].badge} ${escapeHtml(st.teams[p.teamId].name)}</span>`
-        : '');
+      const isThisBoss = isBossMode && p.id === st.bossPlayerId;
+
+      let teamChipsHtml = '';
+      if (isBossMode) {
+        if (isThisBoss) {
+          teamChipsHtml = `<span class="badge" style="background:#7B1FA2;color:#fff;">👹 大魔王</span>`;
+        } else if (isHost) {
+          teamChipsHtml = `<button class="team-chip-btn" data-set-boss="${p.id}">設為👹BOSS</button>`;
+        } else {
+          teamChipsHtml = `<span class="badge" style="background:#E3F2FD;">⚔️ 挑戰者</span>`;
+        }
+      } else if (canPickTeam) {
+        teamChipsHtml = activeTids.map(tid => {
+          const t = st.teams[tid];
+          const active = p.teamId === tid;
+          return `<button class="team-chip-btn ${active ? 'active' : ''}"
+                    style="${active ? `background:${t.color};` : ''}"
+                    data-set-team="${p.id}|${tid}">${t.badge}</button>`;
+        }).join('');
+      } else if (p.teamId && st.teams[p.teamId]) {
+        teamChipsHtml = `<span class="badge" style="background:${st.teams[p.teamId].color};color:#fff;">${st.teams[p.teamId].badge} ${escapeHtml(st.teams[p.teamId].name)}</span>`;
+      }
+
+      const borderCol = isThisBoss ? '#7B1FA2' : (p.teamId && st.teams[p.teamId] ? st.teams[p.teamId].color : '');
 
       return `
-      <div class="player-row" style="${p.teamId && st.teams[p.teamId] ? `border-left:8px solid ${st.teams[p.teamId].color};` : ''}">
+      <div class="player-row" style="${borderCol ? `border-left:8px solid ${borderCol};` : ''}">
         <div class="player-left">
           <span class="avatar-circle" style="background:${p.color};">${escapeHtml(p.name[0])}</span>
           <span>${escapeHtml(p.name)}</span>
@@ -782,6 +864,26 @@
       </div>
     `;
     }).join('');
+
+    const bossPanelHtml = isBossMode ? `
+      <div class="panel" style="background:#F3E5F5;border-color:#7B1FA2;padding:12px;margin:8px 0;">
+        <div style="font-weight:900;font-size:0.94rem;color:#4A148C;">👹 選擇大魔王（3人合計跑 12 圈 vs BOSS 跑 4 圈）</div>
+        <div class="boss-select-grid">
+          ${Object.values(window.MA_BOSSES).map(b => `
+            <div class="boss-preset-card ${st.bossPreset === b.id ? 'active' : ''}" ${isHost ? `data-boss-preset="${b.id}"` : ''}>
+              <div style="font-weight:900;font-size:0.9rem;">${b.emoji} ${b.name}</div>
+              <div style="font-size:0.7rem;color:#444;margin-top:3px;">
+                ${b.skills.map(sk => `<div>${sk.icon} <b>${sk.name}</b></div>`).join('')}
+              </div>
+            </div>
+          `).join('')}
+          <div class="boss-preset-card ${st.bossPreset === 'random' ? 'active' : ''}" ${isHost ? 'data-boss-preset="random"' : ''}>
+            <div style="font-weight:900;font-size:0.9rem;">🎲 隨機大魔王</div>
+            <div style="font-size:0.72rem;color:#444;margin-top:4px;">開局隨機降臨一位神秘大魔王！</div>
+          </div>
+        </div>
+      </div>
+    ` : '';
 
     const teamPanelHtml = activeTids.length > 0 ? `
       <div class="team-vs-bar mt-2">
@@ -824,15 +926,17 @@
 
         ${isHost ? `
           <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;align-items:center;">
-            <span style="font-weight:900;font-size:0.84rem;">🤝 隊制：</span>
+            <span style="font-weight:900;font-size:0.84rem;">🤝 模式：</span>
             <button class="btn btn-sm ${st.teamMode === 'free' ? 'btn-red' : ''}" data-team-mode="free">個人混戰</button>
+            <button class="btn btn-sm ${st.teamMode === 'boss' ? 'btn-purple' : ''}" data-team-mode="boss" ${st.players.length < 4 ? 'disabled' : ''}>👹 BOSS戰(3v1)</button>
             <button class="btn btn-sm ${st.teamMode === '2v2' ? 'btn-red' : ''}" data-team-mode="2v2" ${st.players.length < 4 ? 'disabled' : ''}>2v2</button>
             <button class="btn btn-sm ${st.teamMode === '2v2v2' ? 'btn-red' : ''}" data-team-mode="2v2v2" ${st.players.length < 6 ? 'disabled' : ''}>2v2v2</button>
             <button class="btn btn-sm ${st.teamMode === '3v3' ? 'btn-red' : ''}" data-team-mode="3v3" ${st.players.length < 6 ? 'disabled' : ''}>3v3</button>
-            ${st.teamMode !== 'free' ? `<button class="btn btn-purple btn-sm" id="btn-random-teams">🎲 隨機分隊</button>` : ''}
+            ${st.teamMode !== 'free' ? `<button class="btn btn-yellow btn-sm" id="btn-random-teams">${isBossMode ? '🎲 隨機抽魔王' : '🎲 隨機分隊'}</button>` : ''}
           </div>
-        ` : (st.teamMode !== 'free' ? `<div style="font-weight:800;font-size:0.84rem;margin-bottom:8px;color:var(--blue);">🤝 組隊模式（${st.teamMode.toUpperCase()}）— 點擊自己右邊隊徽可自由換隊！</div>` : '')}
+        ` : (st.teamMode !== 'free' ? `<div style="font-weight:800;font-size:0.84rem;margin-bottom:8px;color:var(--blue);">${isBossMode ? '👹 BOSS 戰模式（3v1）：聯軍 12 圈 vs BOSS 4 圈！' : `🤝 組隊模式（${st.teamMode.toUpperCase()}）— 點擊自己右邊隊徽可自由換隊！`}</div>` : '')}
 
+        ${bossPanelHtml}
         ${teamPanelHtml}
         <div class="player-list mt-2">${playersHtml}</div>
 
@@ -840,9 +944,9 @@
           <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;">
             <button class="btn btn-yellow btn-sm" id="btn-add-bot" ${st.players.length >= 6 ? 'disabled' : ''}>➕ 加入 AI 電腦</button>
             ${mode === 'local' ? `<button class="btn btn-blue btn-sm" id="btn-add-human" ${st.players.length >= 6 ? 'disabled' : ''}>➕ 加入本機玩家</button>` : ''}
-            <button class="btn btn-sm" id="btn-toggle-races">🏁 賽制：${st.totalRaces === 4 ? '標準 4 場' : '快速 2 場'}</button>
+            ${!isBossMode ? `<button class="btn btn-sm" id="btn-toggle-races">🏁 賽制：${st.totalRaces === 4 ? '標準 4 場' : '快速 2 場'}</button>` : ''}
             <button class="btn btn-sm" id="btn-cycle-track">🛣️ 賽道：${presetInfo.label}</button>
-            ${st.teamMode !== 'free' ? `
+            ${st.teamMode !== 'free' && !isBossMode ? `
               <button class="btn btn-sm ${st.friendlyFire ? 'btn-orange' : 'btn-green'}" id="btn-toggle-ff">
                 ${st.friendlyFire ? '😈 六親不認(可坑隊友)' : '🤝 友軍保護(免傷隊友)'}
               </button>
@@ -857,7 +961,7 @@
             ` : ''}
           </div>
           <button class="btn btn-red btn-lg mt-3" id="btn-start-game" ${st.players.length < 2 ? 'disabled' : ''}>
-            🚀 開始蛇形選秀！（需至少 2 人）
+            ${isBossMode ? '👹 開啟 3v1 大魔王討伐戰！' : '🚀 開始蛇形選秀！（需至少 2 人）'}
           </button>
         ` : `
           <div class="text-center mt-3" style="font-weight:800;color:var(--blue);">
@@ -878,15 +982,11 @@
       }
     }
 
-    // Bind team chip buttons (host can change anyone; client can change self)
     document.querySelectorAll('[data-set-team]').forEach(btn => {
       btn.onclick = () => {
         const [pid, tid] = btn.dataset.setTeam.split('|');
-        if (isHost) {
-          engine.setPlayerTeam(pid, tid);
-        } else if (pid === myPlayerId) {
-          dispatchAction({ type: 'SET_MY_TEAM', teamId: tid }, myPlayerId);
-        }
+        if (isHost) engine.setPlayerTeam(pid, tid);
+        else if (pid === myPlayerId) dispatchAction({ type: 'SET_MY_TEAM', teamId: tid }, myPlayerId);
       };
     });
 
@@ -894,12 +994,18 @@
       document.querySelectorAll('[data-team-mode]').forEach(btn => {
         btn.onclick = () => engine.setTeamMode(btn.dataset.teamMode);
       });
+      document.querySelectorAll('[data-set-boss]').forEach(btn => {
+        btn.onclick = () => engine.setBossPlayer(btn.dataset.setBoss);
+      });
+      document.querySelectorAll('[data-boss-preset]').forEach(el => {
+        el.onclick = () => engine.setBossPreset(el.dataset.bossPreset);
+      });
       const randBtn = $('#btn-random-teams');
       if (randBtn) {
         randBtn.onclick = () => {
           window.MA_SFX.dice();
           engine.randomizeTeams();
-          showToast('🎲 已隨機重新分隊！');
+          showToast(isBossMode ? '👹 已隨機抽出新大魔王！' : '🎲 已隨機重新分隊！');
         };
       }
       const ffBtn = $('#btn-toggle-ff');
@@ -973,7 +1079,8 @@
           engine.addPlayer({ id, name: `玩家 ${num}`, isAI: false, isHost: false });
         };
       }
-      $('#btn-toggle-races').onclick = () => engine.setTotalRaces(st.totalRaces === 4 ? 2 : 4);
+      const racesBtn = $('#btn-toggle-races');
+      if (racesBtn) racesBtn.onclick = () => engine.setTotalRaces(st.totalRaces === 4 ? 2 : 4);
       $('#btn-cycle-track').onclick = () => engine.cycleTrackPreset();
       const dblBtn = $('#btn-toggle-double');
       if (dblBtn) dblBtn.onclick = () => engine.toggleDoubleRacerMode();
@@ -1010,7 +1117,7 @@
       : '<span class="text-muted">尚未招募</span>';
 
     let teammateHtml = '';
-    if (st.teamMode !== 'free' && me && me.teamId) {
+    if (st.teamMode !== 'free' && me && me.teamId && me.teamId !== 'BOSS') {
       const mates = st.players.filter(p => p.teamId === me.teamId && p.id !== me.id);
       if (mates.length > 0) {
         const mateStr = mates.map(m => {
@@ -1024,9 +1131,10 @@
     const curTeam = currentPlayer.teamId && st.teams[currentPlayer.teamId];
 
     appEl.innerHTML = `
+      ${st.teamMode === 'boss' ? renderBossHudHtml(st) : ''}
       <div class="panel" style="background:var(--yellow-soft);">
         <div class="panel-title">
-          📋 蛇形選秀 — 第 ${d.round} / ${d.totalRounds} 輪
+          📋 ${st.teamMode === 'boss' ? '挑戰者聯軍選秀' : '蛇形選秀'} — 第 ${d.round} / ${d.totalRounds} 輪
           ${isHostUser() ? `<button class="btn btn-sm" id="btn-host-ctrl" style="margin-left:auto;">⚙️ 管理</button>` : ''}
         </div>
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-weight:900;">
@@ -1076,27 +1184,33 @@
   }
 
   // =========================================================
-  // 4. SECRET RACER SELECTION (Teammate Visibility + Two-Step Confirm)
+  // 4. SECRET RACER SELECTION (Teammate Visibility + Boss Support)
   // =========================================================
   function renderSelectRacer() {
     const st = viewState;
+    const isBossMode = st.teamMode === 'boss';
     const raceCfg = window.MA_RACES[st.raceIndex];
     const track = window.MA_TRACKS[st.trackId];
 
     let actingPlayer = st.players.find(p => p.id === myPlayerId);
     if (mode === 'local') {
-      const pendingHuman = st.players.find(p => !p.isAI && !p.aiTakeover && (st.selections[p.id] || []).length < st.racersPerPlayer);
+      const pendingHuman = st.players.find(p => {
+        if (isBossMode && p.id === st.bossPlayerId) return false;
+        return !p.isAI && !p.aiTakeover && (st.selections[p.id] || []).length < st.racersPerPlayer;
+      });
       if (pendingHuman) actingPlayer = pendingHuman;
     }
 
+    const isViewerBoss = isBossMode && actingPlayer && actingPlayer.id === st.bossPlayerId;
     const myPicks = actingPlayer ? (st.selections[actingPlayer.id] || []) : [];
-    const needMore = actingPlayer && myPicks.length < st.racersPerPlayer && canControl(actingPlayer.id);
+    const needMore = !isViewerBoss && actingPlayer && myPicks.length < st.racersPerPlayer && canControl(actingPlayer.id);
 
     if (previewRacerId && (!actingPlayer || myPicks.includes(previewRacerId) || actingPlayer.used.includes(previewRacerId))) {
       previewRacerId = null;
     }
 
-    const statusHtml = st.players.map(p => {
+    const listPlayers = isBossMode ? st.players.filter(p => p.id !== st.bossPlayerId) : st.players;
+    const statusHtml = listPlayers.map(p => {
       const picks = st.selections[p.id] || [];
       const count = picks.length;
       const done = count >= st.racersPerPlayer;
@@ -1116,7 +1230,8 @@
       `;
     }).join('');
 
-    const handHtml = actingPlayer ? actingPlayer.hand.map(rid => {
+    const bossDef = isBossMode && st.bossState ? (window.MA_BOSSES[st.bossState.preset] || window.MA_BOSSES.elephant) : null;
+    const handHtml = (!isViewerBoss && actingPlayer) ? actingPlayer.hand.map(rid => {
       const r = window.MA_RACER_MAP[rid];
       const used = actingPlayer.used.includes(rid);
       const isSelected = myPicks.includes(rid);
@@ -1131,29 +1246,48 @@
 
     appEl.innerHTML = `
       ${renderTeamVsBarHtml(st)}
-      <div class="panel" style="background:${st.trackId === 'wild' ? '#FFF3E0' : '#E8F5E9'};">
+      <div class="panel" style="background:${isBossMode ? '#FCE4EC' : (st.trackId === 'wild' ? '#FFF3E0' : '#E8F5E9')};">
         <div class="panel-title">
-          🏁 第 ${raceCfg.raceNum} / ${st.totalRaces} 場 — 秘密派兵！
+          ${isBossMode ? '👹 BOSS 討伐戰 — 挑戰者派出首發選手！' : `🏁 第 ${raceCfg.raceNum} / ${st.totalRaces} 場 — 秘密派兵！`}
           ${isHostUser() ? `<button class="btn btn-sm" id="btn-host-ctrl" style="margin-left:auto;">⚙️ 管理</button>` : ''}
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;font-weight:800;">
           <span class="track-badge ${st.trackId === 'wild' ? 'track-wild' : 'track-mild'}">${track.name}</span>
-          <span class="badge">🥇 冠軍 +${raceCfg.gold}分</span>
-          <span class="badge" style="background:#E0E0E0;">🥈 亞軍 +${raceCfg.silver}分</span>
+          ${isBossMode ? `
+            <span class="badge" style="background:#BBDEFB;">⚔️ 聯軍目標 ${st.bossState.teamTargetLaps} 圈</span>
+            <span class="badge" style="background:#FFCDD2;">👹 BOSS 目標 ${st.bossState.bossTargetLaps} 圈</span>
+          ` : `
+            <span class="badge">🥇 冠軍 +${raceCfg.gold}分</span>
+            <span class="badge" style="background:#E0E0E0;">🥈 亞軍 +${raceCfg.silver}分</span>
+          `}
         </div>
         <p class="text-muted mt-2" style="margin-bottom:0;">
-          ${track.subtitle}${st.teamMode !== 'free' ? '（🤝 同隊隊友可互相看到已派選手，方便夾 Combo！）' : ''}
+          ${isBossMode
+            ? `大魔王 ${bossDef.emoji}${bossDef.name} 已在起跑線就位！挑戰者每跑完一圈可免費接力換角，並為隊友帶來順風 +1 格！`
+            : `${track.subtitle}${st.teamMode !== 'free' ? '（🤝 同隊隊友可互相看到已派選手，方便夾 Combo！）' : ''}`}
         </p>
       </div>
 
       <div class="score-strip">${statusHtml}</div>
 
-      <div class="panel">
-        <div class="panel-title">
-          ${!needMore ? '✅ 已鎖定出賽選手！等待其他玩家...' : `👉 ${escapeHtml(actingPlayer.name)}，請派出第 ${myPicks.length + 1} / ${st.racersPerPlayer} 名選手：`}
+      ${isViewerBoss ? `
+        <div class="panel" style="background:#FFF8E1;border-color:#B71C1C;">
+          <div class="panel-title">👹 你是大魔王：${bossDef.emoji} ${bossDef.name}！</div>
+          <p style="font-weight:800;margin-top:0;">⏳ 等待 3 位挑戰者派出首發選手即可開戰！先複習你的 3 大魔王技能：</p>
+          <div style="display:flex;flex-direction:column;gap:8px;">
+            <div class="player-row"><div><b>${bossDef.skills[0].icon} 被動：${bossDef.skills[0].name}</b><div class="text-muted">${bossDef.skills[0].desc}</div></div></div>
+            <div class="player-row"><div><b>${bossDef.skills[1].icon} 主動：${bossDef.skills[1].name}</b><div class="text-muted">${bossDef.skills[1].desc}</div></div></div>
+            <div class="player-row" style="background:#FFEBEE;"><div><b>${bossDef.skills[2].icon} 大招：${bossDef.skills[2].name}</b><div class="text-muted">${bossDef.skills[2].desc}</div></div></div>
+          </div>
         </div>
-        <div class="racer-grid">${handHtml}</div>
-      </div>
+      ` : `
+        <div class="panel">
+          <div class="panel-title">
+            ${!needMore ? '✅ 已鎖定出賽選手！等待其他玩家...' : `👉 ${escapeHtml(actingPlayer.name)}，請派出第 ${myPicks.length + 1} / ${st.racersPerPlayer} 名選手：`}
+          </div>
+          <div class="racer-grid">${handHtml}</div>
+        </div>
+      `}
     `;
 
     const hcBtn = $('#btn-host-ctrl');
@@ -1185,6 +1319,25 @@
     }
   }
 
+  function getRacerDisplay(st, r) {
+    if (r && r.isBoss) {
+      const b = (st && st.bossState && window.MA_BOSSES[st.bossState.preset]) || window.MA_BOSSES.elephant;
+      return {
+        emoji: b.emoji,
+        name: b.name,
+        desc: b.skills[0].desc,
+        color: b.color,
+        isBoss: true,
+        bossDef: b,
+        passive: b.skills[0],
+        active: b.skills[1],
+        ult: b.skills[2]
+      };
+    }
+    const def = r && window.MA_RACER_MAP[r.racerId];
+    return def || { emoji: '🏃', name: '選手', desc: '', color: '#999', isBoss: false };
+  }
+
   // =========================================================
   // 5. BEFORE RACE SETUP (Egg / Twin / Mastermind)
   // =========================================================
@@ -1211,7 +1364,7 @@
       optionsHtml = `<div class="action-buttons">` + item.options.map(rkey => {
         const r = st.racers.find(x => x.key === rkey);
         const p = st.players.find(x => x.id === r.playerId);
-        const def = window.MA_RACER_MAP[r.racerId];
+        const def = getRacerDisplay(st, r);
         return `<button class="btn btn-yellow" data-choice="${rkey}" ${mine ? '' : 'disabled'}>
           ${def.emoji} ${escapeHtml(p.name)} (${def.name})
         </button>`;
@@ -1264,24 +1417,28 @@
 
   function renderRace() {
     const st = viewState;
+    const isBossMode = st.teamMode === 'boss' && !!st.bossState;
     const raceCfg = window.MA_RACES[st.raceIndex];
     const track = window.MA_TRACKS[st.trackId];
     const currentRacer = getCurrentRacerFromState(st);
     const currentPlayer = st.players.find(p => p.id === currentRacer.playerId);
+    const currentDef = getRacerDisplay(st, currentRacer);
     const isMyTurn = canControl(currentRacer.playerId);
     const previewSpaces = computePreviewSpaces(st, currentRacer, isMyTurn);
 
     const scoreStripHtml = st.players.map(p => {
       const myRacers = st.racers.filter(x => x.playerId === p.id);
-      const emojis = myRacers.map(r => window.MA_RACER_MAP[r.racerId].emoji).join('');
-      const tBadge = p.teamId && st.teams[p.teamId] ? st.teams[p.teamId].badge : '';
+      const emojis = myRacers.map(r => getRacerDisplay(st, r).emoji).join('');
+      const isBossP = isBossMode && p.id === st.bossPlayerId;
+      const tBadge = isBossP ? '👹' : (p.teamId && st.teams[p.teamId] ? st.teams[p.teamId].badge : '');
+      const metricText = isBossMode ? `${p.stats?.lapsCompleted || 0}圈` : `${p.score}分`;
       return `
-        <div class="score-pill ${p.id === currentPlayer.id ? 'active-turn' : ''}">
+        <div class="score-pill ${p.id === currentPlayer.id ? 'active-turn' : ''}" ${isBossP ? 'style="border-color:#B71C1C;background:#FFEBEE;"' : ''}>
           <span class="avatar-circle" style="width:22px;height:22px;font-size:0.72rem;background:${p.color};">${escapeHtml(p.name[0])}</span>
           <span>${tBadge}${escapeHtml(p.name)}</span>
           ${p.aiTakeover ? '<span>🤖</span>' : ''}
           <span>${emojis}</span>
-          <span class="badge" style="background:#fff;">${p.score}分</span>
+          <span class="badge" style="background:#fff;">${metricText}</span>
         </div>
       `;
     }).join('');
@@ -1297,10 +1454,11 @@
     // Mini-Track Progress Bar (0 -> 30) (#1.8)
     const miniDotsHtml = st.racers.filter(r => !r.eliminated).map(r => {
       const p = st.players.find(x => x.id === r.playerId);
-      const def = window.MA_RACER_MAP[r.racerId];
+      const def = getRacerDisplay(st, r);
       const pct = Math.max(0, Math.min(100, (r.pos / 30) * 100));
-      const tCol = (st.teamMode !== 'free' && p.teamId && st.teams[p.teamId]) ? st.teams[p.teamId].color : p.color;
-      return `<div class="mini-track-dot" style="left:${pct}%;background:${tCol};" title="${escapeHtml(p.name)}: 第${r.pos}格">${def.emoji}</div>`;
+      const tCol = r.isBoss ? '#B71C1C' : ((st.teamMode !== 'free' && p.teamId && st.teams[p.teamId]) ? st.teams[p.teamId].color : p.color);
+      const bossStyle = r.isBoss ? 'transform:translate(-50%,-50%) scale(1.22);border-color:#FFD600;z-index:5;' : '';
+      return `<div class="mini-track-dot" style="left:${pct}%;background:${tCol};${bossStyle}" title="${escapeHtml(p.name)}: 第${r.pos}格">${def.emoji}</div>`;
     }).join('');
 
     const startList = st.racers.filter(r => !r.eliminated && r.pos === 0);
@@ -1354,14 +1512,18 @@
       let arrow = row % 2 === 0 ? '→' : '←';
       if (num === 6 || num === 18) arrow = '⤵';
       if (num === 12 || num === 24) arrow = '↙';
-      if (num === 30) arrow = '🏁';
+      if (num === 30) arrow = isBossMode ? '🔄' : '🏁';
 
       // Bottom Hazard Pill (#1.9)
       let hazardHtml = '';
       if (num === 30) {
-        const fin1 = st.finishOrder[0] ? '🥇' : '';
-        const fin2 = st.finishOrder[1] ? '🥈' : '';
-        hazardHtml = `<div class="cell-hazard-pill" style="background:#FFD600;">🏁終點${fin1}${fin2}</div>`;
+        if (isBossMode) {
+          hazardHtml = `<div class="cell-hazard-pill" style="background:#FFD600;">🔄過圈+1</div>`;
+        } else {
+          const fin1 = st.finishOrder[0] ? '🥇' : '';
+          const fin2 = st.finishOrder[1] ? '🥈' : '';
+          hazardHtml = `<div class="cell-hazard-pill" style="background:#FFD600;">🏁終點${fin1}${fin2}</div>`;
+        }
       } else if (sp) {
         hazardHtml = `<div class="cell-hazard-pill">${sp.icon}${sp.label}</div>`;
       } else if (num === 20) {
@@ -1384,7 +1546,7 @@
         <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
           <div>
             <div style="font-weight:900;font-size:1rem;">
-              ⏳ 輪到 <span style="color:${currentPlayer.color};">${escapeHtml(currentPlayer.name)}</span>（${window.MA_RACER_MAP[currentRacer.racerId].emoji} ${window.MA_RACER_MAP[currentRacer.racerId].name}）
+              ⏳ 輪到 <span style="color:${currentPlayer.color};">${escapeHtml(currentPlayer.name)}</span>（${currentDef.emoji} ${currentDef.name}）
             </div>
             <div class="text-muted">點擊賽道上任何棋子或機關格可查看詳細說明</div>
           </div>
@@ -1397,19 +1559,29 @@
 
     const rosterHtml = st.racers.map(r => {
       const p = st.players.find(x => x.id === r.playerId);
-      const def = window.MA_RACER_MAP[r.racerId];
-      const effId = getClientEffectivePower(st, r);
-      const effDef = window.MA_RACER_MAP[effId];
-      const tBadge = p.teamId && st.teams[p.teamId] ? st.teams[p.teamId].badge : '';
-      const status = r.eliminated ? '💀 淘汰' : r.finishedRank === 1 ? '🥇 冠軍' : r.finishedRank === 2 ? '🥈 亞軍' : r.tripped ? '💫 絆倒' : `第 ${r.pos} 格`;
+      const def = getRacerDisplay(st, r);
+      const tBadge = r.isBoss ? '👹' : (p.teamId && st.teams[p.teamId] ? st.teams[p.teamId].badge : '');
+      let descHtml = '';
+      if (r.isBoss) {
+        const bs = st.bossState;
+        descHtml = `<b>[被動]</b> ${def.passive.name}｜<b>[主動]</b> ${def.active.name} (${bs.activeCd > 0 ? `CD ${bs.activeCd}` : '就緒'})｜<b>[大招]</b> ${def.ult.name} (${bs.ultCharge}/${bs.ultMax})`;
+      } else {
+        const effId = getClientEffectivePower(st, r);
+        const effDef = window.MA_RACER_MAP[effId] || def;
+        descHtml = `${effId !== r.racerId ? `<b>[能力：${effDef.emoji}${effDef.name}]</b> ` : ''}${effDef.desc}`;
+      }
+      const status = r.eliminated ? '💀 淘汰'
+        : r.finishedRank === 1 ? '🥇 冠軍'
+        : r.finishedRank === 2 ? '🥈 亞軍'
+        : (r.tripped ? '💫 絆倒' : `第 ${r.pos} 格`) + (isBossMode ? `・已完成 ${p.stats?.lapsCompleted || 0} 圈${r.canSwap ? '・🔄可換角' : ''}` : '');
       return `
-        <div class="roster-item ${r.key === currentRacer.key ? 'turn-now' : ''} ${r.eliminated ? 'eliminated' : ''}" data-inspect-racer="${r.key}" style="cursor:pointer;">
+        <div class="roster-item ${r.key === currentRacer.key ? 'turn-now' : ''} ${r.eliminated ? 'eliminated' : ''}" data-inspect-racer="${r.key}" style="cursor:pointer;${r.isBoss ? 'border-color:#B71C1C;background:#FFF5F5;' : ''}">
           <div style="display:flex;justify-content:space-between;align-items:center;font-weight:900;">
             <span>${def.emoji} ${def.name}</span>
             <span style="color:${p.color};">${tBadge}${escapeHtml(p.name)}</span>
           </div>
           <div style="font-size:0.72rem;color:#444;margin:3px 0;">
-            ${effId !== r.racerId ? `<b>[能力：${effDef.emoji}${effDef.name}]</b> ` : ''}${effDef.desc}
+            ${descHtml}
           </div>
           <div style="font-weight:800;font-size:0.74rem;color:var(--blue);">${status}</div>
         </div>
@@ -1426,10 +1598,12 @@
       <div class="panel ${shouldShakeBoard ? 'shake-hit' : ''}" id="race-panel" style="padding:12px;">
         <div class="track-header">
           <span class="track-badge ${st.trackId === 'wild' ? 'track-wild' : 'track-mild'}">
-            第 ${raceCfg.raceNum}/${st.totalRaces} 場・${track.name}
+            ${isBossMode ? `👹 BOSS 討伐戰・${track.name}` : `第 ${raceCfg.raceNum}/${st.totalRaces} 場・${track.name}`}
           </span>
           <div style="display:flex;align-items:center;gap:6px;">
-            <span style="font-weight:900;font-size:0.84rem;">🥇+${raceCfg.gold} 🥈+${raceCfg.silver}</span>
+            ${isBossMode
+              ? `<span style="font-weight:900;font-size:0.82rem;color:#B71C1C;">⚔️${st.bossState.teamLaps}/${st.bossState.teamTargetLaps}圈 vs 👹${st.bossState.bossLaps}/${st.bossState.bossTargetLaps}圈</span>`
+              : `<span style="font-weight:900;font-size:0.84rem;">🥇+${raceCfg.gold} 🥈+${raceCfg.silver}</span>`}
             ${isHostUser() ? `<button class="btn btn-sm" id="btn-host-ctrl" style="padding:4px 8px;font-size:0.75rem;">⚙️ 管理</button>` : ''}
           </div>
         </div>
@@ -1483,14 +1657,16 @@
     const list = st.racers.filter(r => !r.eliminated && r.pos === spaceNum);
     return list.map(r => {
       const p = st.players.find(x => x.id === r.playerId);
-      const def = window.MA_RACER_MAP[r.racerId];
+      const def = getRacerDisplay(st, r);
       const isCur = r.key === currentRacerKey && r.finishedRank === null;
       const didHop = hoppedRacerKeys.has(r.key);
-      const team = (st.teamMode !== 'free' && p.teamId) ? st.teams[p.teamId] : null;
-      const tag = r.finishedRank === 1 ? '🥇' : r.finishedRank === 2 ? '🥈' : (r.tripped ? '💫' : (team ? team.badge : ''));
+      const team = (!r.isBoss && st.teamMode !== 'free' && p.teamId) ? st.teams[p.teamId] : null;
+      const tag = r.isBoss
+        ? (r.tripped ? '💫' : '👹')
+        : (r.finishedRank === 1 ? '🥇' : r.finishedRank === 2 ? '🥈' : (r.tripped ? '💫' : (team ? team.badge : '')));
       return `
-        <div class="token clickable ${isCur ? 'is-current' : ''} ${r.tripped ? 'is-tripped' : ''} ${didHop ? 'token-hop' : ''} ${team ? 'has-team' : ''}"
-             style="background:${p.color};${team ? `--team-color:${team.color};` : ''}"
+        <div class="token clickable ${r.isBoss ? 'is-boss' : ''} ${isCur ? 'is-current' : ''} ${r.tripped ? 'is-tripped' : ''} ${didHop ? 'token-hop' : ''} ${team ? 'has-team' : ''}"
+             style="background:${r.isBoss ? '#B71C1C' : p.color};${team ? `--team-color:${team.color};` : ''}"
              data-inspect-racer="${r.key}"
              title="${escapeHtml(p.name)} - ${def.name}">
           ${def.emoji}
@@ -1501,35 +1677,73 @@
   }
 
   function getClientEffectivePower(st, racer) {
+    if (racer && racer.isBoss) return racer.racerId;
     let eff = racer.effectiveId;
     if (eff === 'copycat') {
-      const active = st.racers.filter(r => !r.eliminated && r.finishedRank === null);
-      const maxPos = Math.max(...active.map(r => r.pos));
-      const leaders = active.filter(r => r.pos === maxPos && r.key !== racer.key);
-      if (leaders.length > 0) {
-        const le = leaders[0].effectiveId;
-        if (le !== 'copycat' && le !== 'egg' && le !== 'twin' && le !== 'mastermind') eff = le;
+      const active = st.racers.filter(r => !r.eliminated && r.finishedRank === null && !r.isBoss);
+      if (active.length > 0) {
+        const maxPos = Math.max(...active.map(r => r.pos));
+        const leaders = active.filter(r => r.pos === maxPos && r.key !== racer.key);
+        if (leaders.length > 0) {
+          const le = leaders[0].effectiveId;
+          if (le !== 'copycat' && le !== 'egg' && le !== 'twin' && le !== 'mastermind') eff = le;
+        }
       }
     }
     return eff;
   }
 
   function buildThumbControlsHtml(st, currentPlayer, currentRacer) {
-    const def = window.MA_RACER_MAP[currentRacer.racerId];
+    const def = getRacerDisplay(st, currentRacer);
     const effPower = getClientEffectivePower(st, currentRacer);
-    const effDef = window.MA_RACER_MAP[effPower];
+    const effDef = currentRacer.isBoss ? def : (window.MA_RACER_MAP[effPower] || def);
     const diceVal = st.pendingRoll ? st.pendingRoll.die : (st.lastDice ? st.lastDice.value : '🎲');
     const activeOthers = st.racers.filter(r => !r.eliminated && r.finishedRank === null && r.key !== currentRacer.key);
 
+    // Challenger post-lap free swap strip
+    let swapStripHtml = '';
+    if (st.teamMode === 'boss' && !currentRacer.isBoss && currentRacer.canSwap && currentPlayer && currentPlayer.hand.length > 1) {
+      const otherHand = currentPlayer.hand.filter(rid => rid !== currentRacer.racerId);
+      if (otherHand.length > 0) {
+        swapStripHtml = `
+          <div style="margin-bottom:6px;padding:6px 8px;background:#E3F2FD;border:2px solid #1E88E5;border-radius:10px;">
+            <div style="font-size:0.76rem;font-weight:900;color:#1565C0;margin-bottom:4px;">🔄 過圈獎勵！可免費接力切換手牌選手：</div>
+            <div class="action-buttons" style="margin-top:0;">
+              ${otherHand.map(rid => {
+                const hd = window.MA_RACER_MAP[rid];
+                return `<button class="btn btn-blue btn-sm" data-swap-racer="${rid}" style="padding:4px 8px;font-size:0.78rem;">${hd.emoji} ${hd.name}</button>`;
+              }).join('')}
+            </div>
+          </div>
+        `;
+      }
+    }
+
     let controlsHtml = '';
     if (st.turnStage === 'BEFORE_MAIN') {
-      if (effPower === 'hypnotist') {
+      if (currentRacer.isBoss && st.bossState) {
+        const bs = st.bossState;
+        const canActive = bs.activeCd <= 0;
+        const canUlt = bs.ultCharge >= bs.ultMax;
+        controlsHtml = `
+          <div style="font-weight:800;font-size:0.82rem;color:#B71C1C;margin-bottom:4px;">👹 魔王技能階段（可發動技能後再擲骰）：</div>
+          <div class="action-buttons" style="margin-top:2px;">
+            <button class="btn btn-orange btn-sm" data-boss-skill="active" ${canActive ? '' : 'disabled'} style="flex:1;">
+              ${def.active.icon} ${def.active.name} ${canActive ? '(就緒)' : `(CD:${bs.activeCd})`}
+            </button>
+            <button class="btn btn-red btn-sm" data-boss-skill="ult" ${canUlt ? '' : 'disabled'} style="flex:1;">
+              ${def.ult.icon} ${def.ult.name} (${bs.ultCharge}/${bs.ultMax})
+            </button>
+            <button class="btn btn-sm" id="btn-skip-before">跳過</button>
+          </div>
+        `;
+      } else if (effPower === 'hypnotist') {
         controlsHtml = `
           <div style="font-weight:800;font-size:0.84rem;">🌀 催眠傳送對手到第 ${currentRacer.pos} 格：</div>
           <div class="action-buttons" style="margin-top:6px;">
             ${activeOthers.map(o => {
               const op = st.players.find(x => x.id === o.playerId);
-              const od = window.MA_RACER_MAP[o.racerId];
+              const od = getRacerDisplay(st, o);
               return `<button class="btn btn-purple btn-sm" data-before-target="${o.key}">${od.emoji}${escapeHtml(op.name)}(${o.pos}格)</button>`;
             }).join('')}
             <button class="btn btn-sm" id="btn-skip-before">跳過</button>
@@ -1565,7 +1779,7 @@
           <div class="action-buttons" style="margin-top:4px;">
             ${sameSpace.map(o => {
               const op = st.players.find(x => x.id === o.playerId);
-              const od = window.MA_RACER_MAP[o.racerId];
+              const od = getRacerDisplay(st, o);
               return `<button class="btn btn-red btn-sm" data-before-target="${o.key}">⚔️ 決鬥 ${od.emoji}${escapeHtml(op.name)}</button>`;
             }).join('')}
             <button class="btn btn-sm" id="btn-skip-before">跳過</button>
@@ -1589,11 +1803,11 @@
         } else if (effPower === 'flip_flop' && activeOthers.length > 0) {
           altHtml = `<div class="action-buttons" style="margin-top:6px;">` + activeOthers.map(o => {
             const op = st.players.find(x => x.id === o.playerId);
-            const od = window.MA_RACER_MAP[o.racerId];
+            const od = getRacerDisplay(st, o);
             return `<button class="btn btn-blue btn-sm" data-swap-target="${o.key}">🩴 換位 ${od.emoji}${escapeHtml(op.name)}(${o.pos}格)</button>`;
           }).join('') + `</div>`;
         }
-        controlsHtml = `<button class="btn btn-red btn-lg" id="btn-roll-dice">🎲 擲骰子前進！</button>${altHtml}`;
+        controlsHtml = `<button class="btn btn-red btn-lg" id="btn-roll-dice">${currentRacer.isBoss ? '👹 魔王擲骰前進！' : '🎲 擲骰子前進！'}</button>${altHtml}`;
       }
     } else if (st.turnStage === 'AFTER_ROLL' && st.pendingRoll) {
       const pr = st.pendingRoll;
@@ -1609,17 +1823,25 @@
     return `
       <div class="thumb-bar-head">
         <div>
-          <span style="color:var(--red);">👉 輪到你！</span>
+          <span style="color:var(--red);">👉 ${currentRacer.isBoss ? '魔王回合！' : '輪到你！'}</span>
           <span>${escapeHtml(currentPlayer.name)}（${def.emoji} ${def.name}）</span>
-          ${effPower !== currentRacer.racerId ? `<span class="badge" style="margin-left:4px;">模仿:${effDef.emoji}</span>` : ''}
+          ${!currentRacer.isBoss && effPower !== currentRacer.racerId ? `<span class="badge" style="margin-left:4px;">模仿:${effDef.emoji}</span>` : ''}
         </div>
         <div class="dice-3d ${st.lastDice && Date.now() - st.lastDice.ts < 800 ? 'rolling' : ''}" style="width:40px;height:40px;font-size:1.35rem;">${diceVal}</div>
       </div>
+      ${swapStripHtml}
       ${controlsHtml}
     `;
   }
 
   function bindRaceButtons(st, actingPid) {
+    thumbBar.querySelectorAll('[data-boss-skill]').forEach(btn => {
+      btn.onclick = () => dispatchAction({ type: 'USE_BOSS_SKILL', skillType: btn.dataset.bossSkill }, actingPid);
+    });
+    thumbBar.querySelectorAll('[data-swap-racer]').forEach(btn => {
+      btn.onclick = () => dispatchAction({ type: 'SWAP_RACER', racerId: btn.dataset.swapRacer }, actingPid);
+    });
+
     const skipBtn = $('#btn-skip-before');
     if (skipBtn) skipBtn.onclick = () => dispatchAction({ type: 'SKIP_BEFORE_MAIN' }, actingPid);
 
@@ -1717,14 +1939,114 @@
 
   function renderGameOver() {
     const st = viewState;
-    const isTeam = st.teamMode !== 'free';
+    const isBossMode = st.teamMode === 'boss' && !!st.bossState;
+    const isTeam = !isBossMode && st.teamMode !== 'free';
+    const awards = st.mvpAwards || [];
+
+    if (isBossMode) {
+      const bs = st.bossState;
+      const bossDef = window.MA_BOSSES[bs.preset] || window.MA_BOSSES.elephant;
+      const teamWon = bs.winner === 'team';
+      const sorted = st.players.slice().sort((a, b) => (b.stats?.lapsCompleted || 0) - (a.stats?.lapsCompleted || 0));
+      const heroBg = teamWon
+        ? 'linear-gradient(135deg,#1565C0,#2E7D32)'
+        : 'linear-gradient(135deg,#B71C1C,#4A148C)';
+      const heroTitle = teamWon ? '⚔️ 屠龍成功！挑戰者聯軍獲勝！' : `👹 魔王降臨！${bossDef.emoji}${bossDef.name} 統治運動會！`;
+      const heroSub = `聯軍 ${bs.teamLaps} / ${bs.teamTargetLaps} 圈 vs ${bossDef.emoji}${bossDef.name} ${bs.bossLaps} / ${bs.bossTargetLaps} 圈${bs.enraged ? '（🔥 已進入暴走階段）' : ''}`;
+
+      appEl.innerHTML = `
+        <div class="hero" style="background:${heroBg};">
+          <div class="hero-emojis">${teamWon ? '⚔️🏆🎉🔥' : '👹🔥👑💀'}</div>
+          <h1>${escapeHtml(heroTitle)}</h1>
+          <p>${escapeHtml(heroSub)}</p>
+        </div>
+
+        ${renderTeamVsBarHtml(st)}
+
+        ${awards.length > 0 ? `
+          <div class="panel">
+            <div class="panel-title">🎖️ BOSS 戰特別頒獎（MVP 稱號）</div>
+            <div class="mvp-grid">
+              ${awards.map(a => `
+                <div class="mvp-card">
+                  <div class="mvp-icon">${a.icon}</div>
+                  <div class="mvp-title">${a.title}</div>
+                  <div class="mvp-winner">${escapeHtml(a.winner)}</div>
+                  <div class="mvp-detail">${a.detail}</div>
+                </div>
+              `).join('')}
+            </div>
+          </div>
+        ` : ''}
+
+        <div class="panel">
+          <div class="panel-title">🏅 BOSS 討伐戰圈數成績單</div>
+          <div class="player-list">
+            ${sorted.map((p, i) => {
+              const isB = p.id === st.bossPlayerId;
+              const laps = p.stats?.lapsCompleted || 0;
+              const hits = p.stats?.bossHitsTaken || 0;
+              return `
+                <div class="player-row" style="${isB ? 'background:#FFEBEE;border-color:#B71C1C;' : (teamWon ? 'background:#E8F5E9;' : '')}">
+                  <div class="player-left">
+                    <span style="font-size:1.2rem;">${isB ? '👹' : `#${i + 1}`}</span>
+                    <span class="avatar-circle" style="background:${p.color};">${escapeHtml(p.name[0])}</span>
+                    <span>${isB ? `${bossDef.emoji} ` : '⚔️ '}${escapeHtml(p.name)}</span>
+                  </div>
+                  <div style="font-weight:900;">
+                    ${!isB && hits > 0 ? `<span class="text-muted" style="font-size:0.78rem;margin-right:6px;">🛡️扛傷${hits}次</span>` : ''}
+                    <span style="color:${isB ? '#B71C1C' : '#1565C0'};font-size:1.15rem;">${laps} 圈</span>
+                  </div>
+                </div>
+              `;
+            }).join('')}
+          </div>
+
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;">
+            <button class="btn btn-blue btn-sm" id="btn-copy-summary" style="flex:1;">📋 複製戰報分享</button>
+            <button class="btn btn-yellow btn-sm" id="btn-download-card" style="flex:1;">📸 儲存戰績圖卡</button>
+          </div>
+
+          ${isHostUser() ? `
+            <button class="btn btn-green btn-lg mt-3" id="btn-play-again">🔄 回到房間再戰一局！</button>
+          ` : `
+            <div class="text-center mt-3" style="font-weight:800;color:var(--blue);">⏳ 等待房主開啟下一局...</div>
+          `}
+        </div>
+      `;
+
+      $('#btn-copy-summary').onclick = () => {
+        const lines = [
+          `👹 《搞怪運動會》BOSS 討伐戰 (3v1) 戰報！`,
+          heroTitle,
+          heroSub,
+          ...sorted.map(p => `${p.id === st.bossPlayerId ? '👹 BOSS' : '⚔️ 聯軍'} ${p.name}: ${p.stats?.lapsCompleted || 0} 圈`),
+          ...(awards.length ? ['', '🎖️ 特別稱號：', ...awards.map(a => `${a.icon} ${a.title}：${a.winner} (${a.detail})`)] : [])
+        ];
+        copyLink(lines.join('\n'));
+      };
+
+      $('#btn-download-card').onclick = () => {
+        downloadSummaryPng(
+          teamWon ? '⚔️ 挑戰者聯軍' : `👹 ${bossDef.name}`,
+          teamWon ? `${bs.teamLaps}/${bs.teamTargetLaps}` : `${bs.bossLaps}/${bs.bossTargetLaps}`,
+          sorted.map(p => ({ name: `${p.id === st.bossPlayerId ? '👹' : '⚔️'} ${p.name}`, score: p.stats?.lapsCompleted || 0 })),
+          awards,
+          { title: '👹 搞怪運動會 BOSS 討伐戰', unit: '圈', headerColor: teamWon ? '#1565C0' : '#B71C1C' }
+        );
+      };
+
+      const againBtn = $('#btn-play-again');
+      if (againBtn) againBtn.onclick = () => dispatchAction({ type: 'PLAY_AGAIN' });
+      return;
+    }
+
     const sorted = st.players.slice().sort((a, b) => b.score - a.score);
     const teamStandings = isTeam ? getTeamStandings(st) : [];
     const topScore = isTeam ? teamStandings[0].total : sorted[0].score;
     const winners = isTeam
       ? teamStandings.filter(t => t.total === topScore).map(t => `${t.team.badge} ${t.team.name}`).join(' & ')
       : sorted.filter(p => p.score === topScore).map(p => p.name).join(' & ');
-    const awards = st.mvpAwards || [];
 
     appEl.innerHTML = `
       <div class="hero" style="background:linear-gradient(135deg,#8E24AA,#E53935);">
@@ -1800,7 +2122,10 @@
     if (againBtn) againBtn.onclick = () => dispatchAction({ type: 'PLAY_AGAIN' });
   }
 
-  function downloadSummaryPng(winners, topScore, sorted, awards) {
+  function downloadSummaryPng(winners, topScore, sorted, awards, opts = {}) {
+    const unit = opts.unit || '分';
+    const title = opts.title || '🏆 搞怪運動會 戰績頒獎';
+    const headerColor = opts.headerColor || '#E53935';
     const canvas = document.createElement('canvas');
     canvas.width = 760;
     canvas.height = 920;
@@ -1810,7 +2135,7 @@
     ctx.fillRect(0, 0, canvas.width, canvas.height);
 
     // Header
-    ctx.fillStyle = '#E53935';
+    ctx.fillStyle = headerColor;
     ctx.fillRect(0, 0, canvas.width, 190);
     ctx.strokeStyle = '#1A1A2E';
     ctx.lineWidth = 8;
@@ -1819,10 +2144,10 @@
     ctx.fillStyle = '#FFFFFF';
     ctx.font = '900 44px "Noto Sans TC", sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText('🏆 搞怪運動會 戰績頒獎', canvas.width / 2, 82);
+    ctx.fillText(title, canvas.width / 2, 82);
     ctx.fillStyle = '#FFD600';
     ctx.font = '900 32px "Noto Sans TC", sans-serif';
-    ctx.fillText(`👑 總冠軍：${winners} (${topScore} 分)`, canvas.width / 2, 145);
+    ctx.fillText(`👑 勝方：${winners} (${topScore} ${unit})`, canvas.width / 2, 145);
 
     // Standings
     let y = 250;
@@ -1839,7 +2164,7 @@
       ctx.fillText(`${i === 0 ? '👑' : `#${i + 1}`} ${p.name}`, 70, y + 4);
       ctx.textAlign = 'right';
       ctx.fillStyle = '#E53935';
-      ctx.fillText(`${p.score} 分`, 690, y + 4);
+      ctx.fillText(`${p.score} ${unit}`, 690, y + 4);
       ctx.textAlign = 'left';
       y += 70;
     });
@@ -1849,7 +2174,7 @@
       y += 18;
       ctx.fillStyle = '#1A1A2E';
       ctx.font = '900 28px "Noto Sans TC", sans-serif';
-      ctx.fillText('🎖️ 搞笑特別稱號', 46, y);
+      ctx.fillText('🎖️ 特別稱號', 46, y);
       y += 38;
       awards.forEach(a => {
         ctx.fillStyle = '#1A1A2E';

@@ -120,3 +120,48 @@ window.MA_TEAM_SIGNALS = [
   '🐟 等我搭便車！',
   '🛡️ 幫我擋住領先者！'
 ];
+
+// 👹 BOSS MODE (3v1) — 3 Iconic Bosses, each with 3 skills (Passive + Active CD + Ultimate)
+window.MA_BOSSES = {
+  elephant: {
+    id: 'elephant',
+    name: '魔術大象王',
+    en: 'Grand Elephant',
+    emoji: '🐘',
+    color: '#7B1FA2',
+    tagline: '操控骰子與空間的紫色魔術暴君！',
+    skills: [
+      { id: 'passive', type: 'passive', icon: '🎩', name: '魔術金骰', desc: '常駐：擲出 1 或 2 時自動變為 5！' },
+      { id: 'active',  type: 'active',  icon: '🌀', name: '空間黑洞', desc: '主動(CD2)：將全場所有挑戰者拉回 3 格！' },
+      { id: 'ult',     type: 'ult',     icon: '⚡', name: '雙倍瞬移', desc: '大招(滿怒)：本回合步數 ×2 且不會絆倒！' }
+    ]
+  },
+  banana_rex: {
+    id: 'banana_rex',
+    name: '香蕉暴龍王',
+    en: 'Banana Rex',
+    emoji: '🦖',
+    color: '#F57C00',
+    tagline: '遍地香蕉皮與地震震波的賽道霸主！',
+    skills: [
+      { id: 'passive', type: 'passive', icon: '🍌', name: '滑溜鎧甲', desc: '常駐：主要移動 +1，且超越暴龍王的挑戰者立刻滑倒！' },
+      { id: 'active',  type: 'active',  icon: '🌋', name: '地震震波', desc: '主動(CD2)：震倒最領先的挑戰者並使其退 2 格！' },
+      { id: 'ult',     type: 'ult',     icon: '☄️', name: '香蕉流星雨', desc: '大招(滿怒)：所有領先自己的挑戰者絆倒退 2 格，自己衝刺 +4 格！' }
+    ]
+  },
+  mega_mouth: {
+    id: 'mega_mouth',
+    name: '遠古大嘴王',
+    en: 'Mega M.O.U.T.H.',
+    emoji: '👄',
+    color: '#C62828',
+    tagline: '吞噬一切速度與希望的巨型深淵！',
+    skills: [
+      { id: 'passive', type: 'passive', icon: '🟢', name: '吞噬威壓', desc: '常駐：所有挑戰者主要移動 -1（最低 1 格）！' },
+      { id: 'active',  type: 'active',  icon: '🧲', name: '隔空吞吸', desc: '主動(CD2)：將最前面的挑戰者吸回自己所在格並絆倒！' },
+      { id: 'ult',     type: 'ult',     icon: '🕳️', name: '終極吞噬', desc: '大招(滿怒)：將距離自己 6 格內的挑戰者全吞回起點，自己前進 +5 格！' }
+    ]
+  }
+};
+
+window.MA_BOSS_TAUNTS = ['😈', '⚡', '👑', '💀', '🔥', '🤣'];
