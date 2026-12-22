@@ -2,32 +2,51 @@
 <html lang="zh-Hant">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#E53935" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="搞怪運動會" />
   <title>搞怪運動會 Magical Athlete — 多人 QR Code 聯機版</title>
+  <link rel="manifest" href="manifest.json" />
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🏃</text></svg>" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@600;700&family=Noto+Sans+TC:wght@500;700;900&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="css/style.css" />
+  <link rel="stylesheet" href="css/style.css?v=4" />
 </head>
 <body>
   <header class="topbar">
     <div class="brand" id="btn-home-brand" title="回到首頁">
-      <span style="font-size:1.55rem;">🏃‍♂️</span>
+      <span style="font-size:1.5rem;">🏃‍♂️</span>
       <div>
         <div class="brand-title">搞怪運動會</div>
         <div class="brand-sub">MAGICAL ATHLETE</div>
       </div>
     </div>
     <div class="topbar-actions">
-      <button class="icon-btn" id="btn-show-qr" style="display:none;">📱 QR Code</button>
-      <button class="icon-btn" id="btn-codex">📖 圖鑑</button>
-      <button class="icon-btn" id="btn-rules">❓ 規則</button>
-      <button class="icon-btn" id="btn-mute">🔊</button>
+      <span class="conn-pill hidden" id="conn-badge" title="即時連線狀態">
+        <span class="conn-dot offline" id="conn-dot"></span>
+        <span id="conn-text">離線</span>
+      </span>
+      <button class="icon-btn hidden" id="btn-tv-mode" title="切換大螢幕觀戰模式">📺</button>
+      <button class="icon-btn hidden" id="btn-show-qr" title="顯示房間 QR Code">📱 QR</button>
+      <button class="icon-btn" id="btn-codex" title="36 角色圖鑑">📖</button>
+      <button class="icon-btn" id="btn-rules" title="遊戲規則">❓</button>
+      <button class="icon-btn" id="btn-fullscreen" title="切換全螢幕">⛶</button>
+      <button class="icon-btn" id="btn-mute" title="開關音效">🔊</button>
     </div>
   </header>
 
   <main class="container" id="app"></main>
+
+  <!-- Sticky Bottom Thumb Action Bar -->
+  <div id="thumb-bar" class="thumb-bar hidden"></div>
+
+  <!-- Floating Party Emote Dock & Animation Layers -->
+  <div id="emote-dock" class="emote-dock hidden"></div>
+  <div id="emote-layer" class="emote-layer"></div>
+  <div id="comic-banner-layer" class="comic-banner-layer"></div>
 
   <div id="modal-root" class="modal-backdrop hidden"></div>
   <div id="toast-root" class="toast hidden"></div>
@@ -37,10 +56,10 @@
   <script src="https://cdn.jsdelivr.net/npm/qrcodejs@1.0.0/qrcode.min.js"></script>
 
   <!-- Game Modules -->
-  <script src="js/racers.js?v=3"></script>
-  <script src="js/sfx.js?v=3"></script>
-  <script src="js/engine.js?v=3"></script>
-  <script src="js/net.js?v=3"></script>
-  <script src="js/app.js?v=3"></script>
+  <script src="js/racers.js?v=4"></script>
+  <script src="js/sfx.js?v=4"></script>
+  <script src="js/engine.js?v=4"></script>
+  <script src="js/net.js?v=4"></script>
+  <script src="js/app.js?v=4"></script>
 </body>
 </html>

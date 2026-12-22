@@ -1,5 +1,6 @@
-// 搞怪運動會 Magical Athlete — Authoritative Game Engine
-// Pure JS, serializable state, supports Host-Authoritative WebRTC & Local/AI modes
+// 搞怪運動會 Magical Athlete — Authoritative Game Engine v2
+// Supports all 36 racers, Mild/Wild/Custom tracks, 2P Double-Racer Mode,
+// structured event animations, MVP stats, and Host AI takeover / force-advance!
 
 (function () {
   const MAX_CHAIN = 14;
@@ -17,11 +18,16 @@
     return Math.floor(Math.random() * 6) + 1;
   }
 
+  function emptyStats() {
+    return { trips: 0, sixes: 0, ones: 0, powers: 0, eliminated: 0, stepsMoved: 0 };
+  }
+
   class MagicalAthleteEngine {
     constructor(onStateChange) {
       this.onStateChange = onStateChange || (() => {});
       this.state = this.createInitialState();
       this.aiTimer = null;
+      this.eventSeq = 0;
     }
 
     createInitialState() {
@@ -30,30 +36,33 @@
         mode: 'local',  // 'local' | 'online'
         roomCode: null,
         totalRaces: 4,
-        players: [],    // { id, name, color, isAI, isHost, connected, score, goldCount, silverCount, bonusPts, hand: [], used: [] }
-        deck: [],       // remaining racer IDs not drafted
-        pastWinners: [], // racer IDs that won 1st place in previous races
-        // Draft state
-        draft: null,    // { round: 1|2, pool: [], order: [], pickIndex: 0 }
-        // Race state
-        raceIndex: 0,   // 0..3
+        trackPreset: 'standard', // 'standard' | 'all_wild' | 'all_mild'
+        doubleRacerMode: false,  // Official 2-Player Double-Racer Variant (each player fields 2 racers!)
+        players: [],    // { id, name, color, isAI, aiTakeover, isHost, connected, score, goldCount, silverCount, bonusPts, hand: [], used: [], stats }
+        deck: [],
+        pastWinners: [],
+        draft: null,
+        raceIndex: 0,
         trackId: 'mild',
-        selections: {}, // playerId -> racerId
-        beforeRaceQueue: [], // [{ playerId, powerId, options }]
-        racers: [],     // { playerId, racerId, effectiveId, pos, tripped, eliminated, finishedRank, turnStartPos, mastermindTarget, bonusEarned }
-        turnOrder: [],  // array of playerIds
+        racersPerPlayer: 1,
+        selections: {}, // playerId -> [racerId, ...]
+        beforeRaceQueue: [], // [{ racerKey, playerId, powerId, options }]
+        racers: [],     // { key, playerId, slot, racerId, effectiveId, pos, tripped, eliminated, finishedRank, turnStartPos, mastermindTarget, sisyphusChips }
+        turnOrder: [],  // array of racer.key
         currentTurnIdx: 0,
-        nextTurnOverride: null, // playerId (for Skipper or Genius extra turn)
+        nextTurnOverride: null, // racer.key
         turnStage: 'BEFORE_MAIN', // BEFORE_MAIN, CHOOSE_MAIN, AFTER_ROLL
-        pendingRoll: null, // { die, rerollsLeft, usedDicemonger, rocketDoubled }
+        pendingRoll: null,
         geniusGuess: null,
         beforeMainUsed: false,
-        finishOrder: [], // playerIds in 1st, 2nd order
-        eliminatedOrder: [], // playerIds eliminated (for next race first-player rule)
-        lastDice: null,  // { value, playerId, ts }
-        lastEvent: null, // { icon, text, ts }
-        logs: [],        // newest first, max 40
+        finishOrder: [],     // array of racer.key
+        eliminatedOrder: [], // array of racer.key
+        lastDice: null,
+        lastEvent: null,
+        recentEvents: [],    // structured events with seq for animations/popups
+        logs: [],
         raceSummary: null,
+        mvpAwards: null,
         version: 1
       };
     }
@@ -64,11 +73,21 @@
       this.scheduleAI();
     }
 
-    addLog(text, icon = '📣') {
-      const entry = { id: Date.now() + Math.random(), icon, text };
+    pushEvent(icon, text, kind = 'info', extra = {}) {
+      this.eventSeq++;
+      const ev = { seq: this.eventSeq, icon, text, kind, ts: Date.now(), ...extra };
+      this.state.recentEvents.push(ev);
+      if (this.state.recentEvents.length > 24) {
+        this.state.recentEvents = this.state.recentEvents.slice(-24);
+      }
+      const entry = { id: this.eventSeq, icon, text };
       this.state.logs.unshift(entry);
-      if (this.state.logs.length > 40) this.state.logs.pop();
-      this.state.lastEvent = { icon, text, ts: Date.now() };
+      if (this.state.logs.length > 50) this.state.logs.pop();
+      this.state.lastEvent = { icon, text, ts: ev.ts, seq: ev.seq };
+    }
+
+    addLog(text, icon = '📣', kind = 'info', extra = {}) {
+      this.pushEvent(icon, text, kind, extra);
     }
 
     // --- LOBBY MANAGEMENT ---
@@ -78,6 +97,7 @@
       const existing = this.state.players.find(p => p.id === id);
       if (existing) {
         existing.connected = true;
+        existing.aiTakeover = false;
         existing.name = name || existing.name;
         this.emit();
         return true;
@@ -89,6 +109,7 @@
         name: (name || `玩家 ${this.state.players.length + 1}`).slice(0, 12),
         color: pickColor,
         isAI,
+        aiTakeover: false,
         isHost,
         connected: true,
         score: 0,
@@ -96,8 +117,12 @@
         silverCount: 0,
         bonusPts: 0,
         hand: [],
-        used: []
+        used: [],
+        stats: emptyStats()
       });
+      if (this.state.players.length > 2) {
+        this.state.doubleRacerMode = false;
+      }
       this.emit();
       return true;
     }
@@ -115,6 +140,18 @@
       const p = this.state.players.find(pl => pl.id === playerId);
       if (!p) return false;
       p.name = clean;
+      this.emit();
+      return true;
+    }
+
+    togglePlayerAI(playerId) {
+      const p = this.state.players.find(pl => pl.id === playerId);
+      if (!p || p.isAI) return false;
+      p.aiTakeover = !p.aiTakeover;
+      this.addLog(
+        p.aiTakeover ? `🤖 房主已啟用 AI 暫時代打 ${p.name}` : `👤 ${p.name} 已恢復手動操作`,
+        p.aiTakeover ? '🤖' : '👤'
+      );
       this.emit();
       return true;
     }
@@ -145,9 +182,31 @@
       this.emit();
     }
 
+    cycleTrackPreset() {
+      if (this.state.phase !== 'LOBBY') return;
+      const keys = Object.keys(window.MA_TRACK_PRESETS);
+      const nextIdx = (keys.indexOf(this.state.trackPreset) + 1) % keys.length;
+      this.state.trackPreset = keys[nextIdx];
+      this.emit();
+    }
+
+    toggleDoubleRacerMode() {
+      if (this.state.phase !== 'LOBBY') return;
+      if (this.state.players.length !== 2) return;
+      this.state.doubleRacerMode = !this.state.doubleRacerMode;
+      this.emit();
+    }
+
+    isPlayerBotControlled(player) {
+      return !!(player && (player.isAI || player.aiTakeover));
+    }
+
     // --- START GAME -> SNAKE DRAFT ---
     startGame() {
       if (this.state.players.length < 2) return false;
+      const isDouble = this.state.doubleRacerMode && this.state.players.length === 2;
+      this.state.racersPerPlayer = isDouble ? 2 : 1;
+
       this.state.players.forEach(p => {
         p.score = 0;
         p.goldCount = 0;
@@ -155,35 +214,77 @@
         p.bonusPts = 0;
         p.hand = [];
         p.used = [];
+        p.stats = emptyStats();
       });
       this.state.pastWinners = [];
       this.state.raceIndex = 0;
       this.state.logs = [];
+      this.state.recentEvents = [];
+      this.state.mvpAwards = null;
       this.state.deck = shuffle(window.MA_RACERS.map(r => r.id));
 
-      // Randomize initial draft order
       const orderIds = shuffle(this.state.players.map(p => p.id));
-      this.state.turnOrder = orderIds;
+      this.state.draftOrderBase = orderIds;
       this.startDraftRound(1, orderIds);
-      this.addLog('🏟️ 搞怪運動會正式開幕！進入蛇形選秀階段！', '🏟️');
+      this.addLog(
+        isDouble
+          ? '🏟️ 雙人雙角大亂鬥開幕！每人招募 2 倍選手，每場派 2 隻出戰！'
+          : '🏟️ 搞怪運動會正式開幕！進入蛇形選秀階段！',
+        '🏟️'
+      );
       this.emit();
       return true;
     }
 
     startDraftRound(roundNum, baseOrder) {
       const n = baseOrder.length;
-      const poolSize = Math.min(n * 2, this.state.deck.length);
+      const isDouble = this.state.racersPerPlayer === 2;
+      // Normal: 2 picks per player per round (2 rounds for 4 races, 1 round for 2 races)
+      // Double 2P: 4 picks per player per round (8 cards shown: A,B,B,A,A,B,B,A) -> 2 rounds = 8 racers each (1 round = 4 for quick 2 races)
+      const picksPerPlayer = isDouble ? 4 : 2;
+      const poolSize = Math.min(n * picksPerPlayer, this.state.deck.length);
       const pool = this.state.deck.splice(0, poolSize);
-      // Snake order: A, B, C, C, B, A
-      const snakeOrder = [...baseOrder, ...baseOrder.slice().reverse()];
+      const snakeOne = [...baseOrder, ...baseOrder.slice().reverse()];
+      const snakeOrder = isDouble ? [...snakeOne, ...snakeOne] : snakeOne;
+
       this.state.phase = 'DRAFT';
       this.state.draft = {
         round: roundNum,
+        totalRounds: this.state.totalRaces / 2,
         baseOrder,
         pool,
         order: snakeOrder,
         pickIndex: 0
       };
+    }
+
+    // --- HOST FORCE ADVANCE (ANTI-STALL) ---
+    forceAdvanceCurrent() {
+      const st = this.state;
+      if (st.phase === 'DRAFT') {
+        const pid = st.draft.order[st.draft.pickIndex];
+        this.runAIDraftPick(pid);
+      } else if (st.phase === 'SELECT_RACER') {
+        st.players.forEach(p => {
+          const picked = st.selections[p.id] || [];
+          if (picked.length < st.racersPerPlayer) {
+            const avail = p.hand.filter(id => !p.used.includes(id) && !picked.includes(id));
+            while (picked.length < st.racersPerPlayer && avail.length > 0) {
+              const r = avail.splice(Math.floor(Math.random() * avail.length), 1)[0];
+              this.doSelectRacer(p.id, r);
+            }
+          }
+        });
+      } else if (st.phase === 'BEFORE_RACE') {
+        const item = st.beforeRaceQueue[0];
+        if (item) {
+          const choice = item.options[Math.floor(Math.random() * item.options.length)];
+          this.doBeforeRaceChoice(item.playerId, choice);
+        }
+      } else if (st.phase === 'RACE') {
+        const key = this.getCurrentRacerKey();
+        if (key) this.runAITurnStep(key);
+      }
     }
 
     // --- PLAYER ACTIONS ---
@@ -242,9 +343,8 @@
 
       d.pickIndex++;
       if (d.pickIndex >= d.order.length) {
-        const needed = this.state.totalRaces;
-        if (player.hand.length < needed && d.round < (needed / 2)) {
-          // Shift starting player for next draft round
+        const needed = this.state.totalRaces * this.state.racersPerPlayer;
+        if (player.hand.length < needed && d.round < d.totalRounds) {
           const nextBase = d.baseOrder.slice(1).concat(d.baseOrder[0]);
           this.startDraftRound(d.round + 1, nextBase);
           this.addLog(`📋 第 ${d.round + 1} 輪蛇形選秀開始！`, '📋');
@@ -255,13 +355,20 @@
       this.emit();
     }
 
+    getTrackIdForRace(raceIdx) {
+      const preset = window.MA_TRACK_PRESETS[this.state.trackPreset] || window.MA_TRACK_PRESETS.standard;
+      return preset.tracks[raceIdx % preset.tracks.length];
+    }
+
     enterSelectRacerPhase() {
       const raceCfg = window.MA_RACES[this.state.raceIndex];
+      const trackId = this.getTrackIdForRace(this.state.raceIndex);
       this.state.phase = 'SELECT_RACER';
-      this.state.trackId = raceCfg.track;
+      this.state.trackId = trackId;
       this.state.selections = {};
-      const trackName = window.MA_TRACKS[raceCfg.track].name;
-      this.addLog(`🏁 第 ${raceCfg.raceNum} 場比賽（${trackName}）— 請秘密派出選手！`, '🏁');
+      this.state.players.forEach(p => { this.state.selections[p.id] = []; });
+      const trackName = window.MA_TRACKS[trackId].name;
+      this.addLog(`🏁 第 ${raceCfg.raceNum} 場比賽（${trackName}）— 請秘密派出 ${this.state.racersPerPlayer} 名選手！`, '🏁');
     }
 
     doSelectRacer(playerId, racerId) {
@@ -270,10 +377,14 @@
       if (!player) return;
       if (!player.hand.includes(racerId) || player.used.includes(racerId)) return;
 
-      this.state.selections[playerId] = racerId;
+      const list = this.state.selections[playerId] || [];
+      if (list.includes(racerId)) return;
+      if (list.length >= this.state.racersPerPlayer) return;
 
-      // Check if all players have selected
-      const allReady = this.state.players.every(p => !!this.state.selections[p.id]);
+      list.push(racerId);
+      this.state.selections[playerId] = list;
+
+      const allReady = this.state.players.every(p => (this.state.selections[p.id] || []).length >= this.state.racersPerPlayer);
       if (allReady) {
         this.setupRaceFromSelections();
       }
@@ -281,62 +392,73 @@
     }
 
     setupRaceFromSelections() {
-      this.state.racers = this.state.turnOrder.map(pid => {
-        const p = this.getPlayer(pid);
-        const rid = this.state.selections[pid];
-        p.used.push(rid);
-        return {
-          playerId: pid,
-          racerId: rid,
-          effectiveId: rid,
-          pos: 0,
-          tripped: false,
-          eliminated: false,
-          finishedRank: null,
-          turnStartPos: 0,
-          mastermindTarget: null,
-          sisyphusChips: rid === 'sisyphus' ? 4 : 0
-        };
-      });
+      const basePlayers = this.state.nextRacePlayerOrder || this.state.draftOrderBase || this.state.players.map(p => p.id);
+      const racers = [];
 
+      // Interleave slots so in 2P double-racer mode: P1#1, P2#1, P1#2, P2#2
+      for (let slot = 0; slot < this.state.racersPerPlayer; slot++) {
+        basePlayers.forEach(pid => {
+          const p = this.getPlayer(pid);
+          if (!p) return;
+          const rid = (this.state.selections[pid] || [])[slot];
+          if (!rid) return;
+          p.used.push(rid);
+          const key = this.state.racersPerPlayer > 1 ? `${pid}#${slot + 1}` : pid;
+          racers.push({
+            key,
+            playerId: pid,
+            slot: slot + 1,
+            racerId: rid,
+            effectiveId: rid,
+            pos: 0,
+            tripped: false,
+            eliminated: false,
+            finishedRank: null,
+            turnStartPos: 0,
+            mastermindTarget: null,
+            sisyphusChips: rid === 'sisyphus' ? 4 : 0
+          });
+        });
+      }
+
+      this.state.racers = racers;
+      this.state.turnOrder = racers.map(r => r.key);
       this.state.finishOrder = [];
       this.state.eliminatedOrder = [];
       this.state.nextTurnOverride = null;
       this.state.beforeRaceQueue = [];
 
-      // Reveal log
-      const revealStr = this.state.racers.map(r => {
+      const revealStr = racers.map(r => {
         const p = this.getPlayer(r.playerId);
         const def = window.MA_RACER_MAP[r.racerId];
         return `${p.name}:${def.emoji}${def.name}`;
       }).join(' vs ');
       this.addLog(`🎺 參賽選手揭曉！${revealStr}`, '🎺');
 
-      // Check Sisyphus & before-race choices (Egg, Twin, Mastermind)
-      this.state.racers.forEach(r => {
+      racers.forEach(r => {
         const p = this.getPlayer(r.playerId);
         if (r.racerId === 'sisyphus') {
           p.bonusPts += 4;
           p.score += 4;
-          this.addLog(`🪨 西西弗斯 (${p.name}) 開局先拿 4 分獎勵籌碼！`, '🪨');
+          p.stats.powers++;
+          this.addLog(`🪨 西西弗斯 (${p.name}) 開局先拿 4 分獎勵籌碼！`, '🪨', 'power');
         }
         if (r.racerId === 'egg') {
           const opts = shuffle(this.state.deck.filter(id => id !== 'egg' && id !== 'twin')).slice(0, 3);
           if (opts.length > 0) {
-            this.state.beforeRaceQueue.push({ playerId: r.playerId, powerId: 'egg', options: opts });
+            this.state.beforeRaceQueue.push({ racerKey: r.key, playerId: r.playerId, powerId: 'egg', options: opts });
           }
         }
         if (r.racerId === 'twin') {
           let opts = this.state.pastWinners.filter(id => id !== 'twin' && id !== 'egg');
           if (opts.length === 0) {
-            // Race 1 fallback: pick from 3 random S/A racers
             opts = shuffle(['legs', 'magician', 'hare', 'blimp', 'alchemist', 'centaur']).slice(0, 3);
           }
-          this.state.beforeRaceQueue.push({ playerId: r.playerId, powerId: 'twin', options: opts });
+          this.state.beforeRaceQueue.push({ racerKey: r.key, playerId: r.playerId, powerId: 'twin', options: opts });
         }
         if (r.racerId === 'mastermind') {
-          const targets = this.state.racers.filter(o => o.playerId !== r.playerId).map(o => o.playerId);
-          this.state.beforeRaceQueue.push({ playerId: r.playerId, powerId: 'mastermind', options: targets });
+          const targets = racers.filter(o => o.key !== r.key).map(o => o.key);
+          this.state.beforeRaceQueue.push({ racerKey: r.key, playerId: r.playerId, powerId: 'mastermind', options: targets });
         }
       });
 
@@ -353,25 +475,27 @@
       if (!item || item.playerId !== playerId) return;
       if (!item.options.includes(choice)) return;
 
-      const racer = this.getRacer(playerId);
+      const racer = this.getRacer(item.racerKey);
       const player = this.getPlayer(playerId);
+      player.stats.powers++;
 
       if (item.powerId === 'egg' || item.powerId === 'twin') {
         racer.effectiveId = choice;
         const chosenDef = window.MA_RACER_MAP[choice];
         const origDef = window.MA_RACER_MAP[racer.racerId];
-        this.addLog(`${origDef.emoji} ${origDef.name} (${player.name}) 獲得了 ${chosenDef.emoji} ${chosenDef.name} 的能力！`, chosenDef.emoji);
+        this.addLog(`${origDef.emoji} ${origDef.name} (${player.name}) 獲得了 ${chosenDef.emoji} ${chosenDef.name} 的能力！`, chosenDef.emoji, 'power');
         if (choice === 'sisyphus') {
           player.bonusPts += 4;
           player.score += 4;
           racer.sisyphusChips = 4;
-          this.addLog(`🪨 獲得西西弗斯能力，立刻拿 4 分！`, '🪨');
+          this.addLog(`🪨 獲得西西弗斯能力，立刻拿 4 分！`, '🪨', 'power');
         }
       } else if (item.powerId === 'mastermind') {
         racer.mastermindTarget = choice;
-        const targetPlayer = this.getPlayer(choice);
-        const targetDef = window.MA_RACER_MAP[this.getRacer(choice).racerId];
-        this.addLog(`🧠 幕後黑手 (${player.name}) 預測 ${targetDef.emoji} ${targetPlayer.name} 會奪冠！`, '🧠');
+        const tr = this.getRacer(choice);
+        const tp = this.getPlayer(tr.playerId);
+        const td = window.MA_RACER_MAP[tr.racerId];
+        this.addLog(`🧠 幕後黑手 (${player.name}) 預測 ${td.emoji} ${tp.name} 會奪冠！`, '🧠', 'power');
       }
 
       this.state.beforeRaceQueue.shift();
@@ -387,15 +511,14 @@
       this.startTurn();
     }
 
-    // --- EFFECTIVE POWER HELPER (Handles Copycat, Egg, Twin) ---
+    // --- HELPERS ---
     getEffectivePower(racer) {
       if (!racer || racer.eliminated || racer.finishedRank !== null) return null;
       let eff = racer.effectiveId;
       if (eff === 'copycat') {
-        // Find single leader or first leader
         const active = this.getActiveRacers();
         const maxPos = Math.max(...active.map(r => r.pos));
-        const leaders = active.filter(r => r.pos === maxPos && r.playerId !== racer.playerId);
+        const leaders = active.filter(r => r.pos === maxPos && r.key !== racer.key);
         if (leaders.length > 0) {
           const leadEff = leaders[0].effectiveId;
           if (leadEff !== 'copycat' && leadEff !== 'egg' && leadEff !== 'twin' && leadEff !== 'mastermind') {
@@ -414,31 +537,39 @@
       return this.state.players.find(p => p.id === pid);
     }
 
-    getRacer(pid) {
-      return this.state.racers.find(r => r.playerId === pid);
+    getRacer(key) {
+      return this.state.racers.find(r => r.key === key);
     }
 
-    getCurrentPlayerId() {
+    getCurrentRacerKey() {
       return this.state.turnOrder[this.state.currentTurnIdx];
+    }
+
+    getCurrentRacer() {
+      return this.getRacer(this.getCurrentRacerKey());
+    }
+
+    labelOf(racer) {
+      const p = this.getPlayer(racer.playerId);
+      const def = window.MA_RACER_MAP[racer.racerId];
+      return this.state.racersPerPlayer > 1 ? `${p.name}(${def.name})` : p.name;
     }
 
     // --- TURN LIFECYCLE ---
     startTurn() {
       if (this.checkRaceEnd()) return;
 
-      // Ensure current player is active
       let guard = 0;
-      while (guard < 10) {
-        const pid = this.getCurrentPlayerId();
-        const r = this.getRacer(pid);
+      while (guard < 12) {
+        const r = this.getCurrentRacer();
         if (r && !r.eliminated && r.finishedRank === null) break;
         this.state.currentTurnIdx = (this.state.currentTurnIdx + 1) % this.state.turnOrder.length;
         guard++;
       }
 
-      const pid = this.getCurrentPlayerId();
-      const racer = this.getRacer(pid);
-      const player = this.getPlayer(pid);
+      const racer = this.getCurrentRacer();
+      if (!racer) return;
+      const player = this.getPlayer(racer.playerId);
       racer.turnStartPos = racer.pos;
       this.state.beforeMainUsed = false;
       this.state.pendingRoll = null;
@@ -446,218 +577,192 @@
 
       const power = this.getEffectivePower(racer);
 
-      // Passive start-of-turn: Lovable Loser
       if (power === 'lovable_loser') {
         const active = this.getActiveRacers();
         const minPos = Math.min(...active.map(x => x.pos));
         const lastOnes = active.filter(x => x.pos === minPos);
-        if (lastOnes.length === 1 && lastOnes[0].playerId === pid && active.length > 1) {
+        if (lastOnes.length === 1 && lastOnes[0].key === racer.key && active.length > 1) {
           player.bonusPts += 1;
           player.score += 1;
-          this.addLog(`🥹 可愛魯蛇 (${player.name}) 獨自墊底，獲得 +1 分獎勵！`, '🥹');
-          this.triggerScoochers(pid, 1);
+          player.stats.powers++;
+          this.addLog(`🥹 可愛魯蛇 (${this.labelOf(racer)}) 獨自墊底，獲得 +1 分！`, '🥹', 'power');
+          this.triggerScoochers(racer.key, 1);
         }
       }
 
-      // Passive start-of-turn: Hare (alone in front skips main move)
       if (power === 'hare' && !racer.tripped) {
         const active = this.getActiveRacers();
         const maxPos = Math.max(...active.map(x => x.pos));
         const leaders = active.filter(x => x.pos === maxPos);
-        if (leaders.length === 1 && leaders[0].playerId === pid && active.length > 1) {
-          this.addLog(`🐰 飛毛腿兔 (${player.name}) 獨自領先，跑去睡午覺了（跳過主要移動）！`, '💤');
-          this.triggerScoochers(pid, 1);
-          this.finishTurn(pid);
+        if (leaders.length === 1 && leaders[0].key === racer.key && active.length > 1) {
+          player.stats.powers++;
+          this.addLog(`🐰 飛毛腿兔 (${this.labelOf(racer)}) 獨自領先，跑去睡午覺了！`, '💤', 'power');
+          this.triggerScoochers(racer.key, 1);
+          this.finishTurn(racer.key);
           return;
         }
       }
 
-      // Check if player has an optional before_main power
-      if (this.hasAvailableBeforeMain(racer)) {
-        this.state.turnStage = 'BEFORE_MAIN';
-      } else {
-        this.state.turnStage = 'CHOOSE_MAIN';
-      }
+      this.state.turnStage = this.hasAvailableBeforeMain(racer) ? 'BEFORE_MAIN' : 'CHOOSE_MAIN';
     }
 
     hasAvailableBeforeMain(racer) {
       const power = this.getEffectivePower(racer);
-      const active = this.getActiveRacers();
-      const others = active.filter(o => o.playerId !== racer.playerId);
+      const others = this.getActiveRacers().filter(o => o.key !== racer.key);
       if (others.length === 0) return false;
-
-      if (power === 'hypnotist') return true;
-      if (power === 'cheerleader') return true;
-      if (power === 'party_animal') return true;
+      if (power === 'hypnotist' || power === 'cheerleader' || power === 'party_animal') return true;
       if (power === 'genius' && !racer.tripped) return true;
-      if (power === 'duelist') {
-        return others.some(o => o.pos === racer.pos);
-      }
-      if (power === 'third_wheel') {
-        return this.getTwoRacerSpaces(racer.playerId).length > 0;
-      }
+      if (power === 'duelist') return others.some(o => o.pos === racer.pos);
+      if (power === 'third_wheel') return this.getTwoRacerSpaces(racer.key).length > 0;
       return false;
     }
 
-    getTwoRacerSpaces(excludePid) {
+    getTwoRacerSpaces(excludeKey) {
       const counts = {};
-      this.getActiveRacers().forEach(r => {
-        counts[r.pos] = (counts[r.pos] || 0) + 1;
-      });
-      const myPos = this.getRacer(excludePid).pos;
-      return Object.keys(counts)
-        .map(Number)
-        .filter(pos => counts[pos] === 2 && pos !== myPos);
+      this.getActiveRacers().forEach(r => { counts[r.pos] = (counts[r.pos] || 0) + 1; });
+      const myPos = this.getRacer(excludeKey).pos;
+      return Object.keys(counts).map(Number).filter(pos => counts[pos] === 2 && pos !== myPos);
     }
 
     doSkipBeforeMain(playerId) {
       if (this.state.phase !== 'RACE' || this.state.turnStage !== 'BEFORE_MAIN') return;
-      if (playerId !== this.getCurrentPlayerId()) return;
+      const racer = this.getCurrentRacer();
+      if (!racer || racer.playerId !== playerId) return;
       this.state.turnStage = 'CHOOSE_MAIN';
       this.emit();
     }
 
     doBeforeMainPower(playerId, payload) {
       if (this.state.phase !== 'RACE' || this.state.turnStage !== 'BEFORE_MAIN') return;
-      if (playerId !== this.getCurrentPlayerId()) return;
+      const racer = this.getCurrentRacer();
+      if (!racer || racer.playerId !== playerId) return;
 
-      const racer = this.getRacer(playerId);
       const player = this.getPlayer(playerId);
       const power = this.getEffectivePower(racer);
       this.state.beforeMainUsed = true;
+      player.stats.powers++;
 
       if (power === 'hypnotist' && payload && payload.targetId) {
         const target = this.getRacer(payload.targetId);
         if (target && !target.eliminated && target.finishedRank === null) {
-          const tp = this.getPlayer(target.playerId);
+          const fromPos = target.pos;
           target.pos = racer.pos;
-          this.addLog(`🌀 催眠師 (${player.name}) 把 ${tp.name} 催眠傳送回第 ${racer.pos} 格！`, '🌀');
+          this.addLog(`🌀 催眠師 (${this.labelOf(racer)}) 把 ${this.labelOf(target)} 傳送回第 ${racer.pos} 格！`, '🌀', 'power', { racerKey: target.key, fromPos, toPos: target.pos });
           this.resolveLandingEffects(target, false, 1);
-          this.triggerScoochers(playerId, 1);
+          this.triggerScoochers(racer.key, 1);
         }
       } else if (power === 'third_wheel' && payload && typeof payload.targetSpace === 'number') {
-        const valid = this.getTwoRacerSpaces(playerId);
+        const valid = this.getTwoRacerSpaces(racer.key);
         if (valid.includes(payload.targetSpace)) {
+          const fromPos = racer.pos;
           racer.pos = payload.targetSpace;
-          this.addLog(`💡 電燈泡 (${player.name}) 傳送到第 ${racer.pos} 格去當電燈泡！`, '💡');
+          this.addLog(`💡 電燈泡 (${this.labelOf(racer)}) 傳送到第 ${racer.pos} 格！`, '💡', 'power', { racerKey: racer.key, fromPos, toPos: racer.pos });
           this.resolveLandingEffects(racer, false, 1);
-          this.triggerScoochers(playerId, 1);
+          this.triggerScoochers(racer.key, 1);
         }
       } else if (power === 'cheerleader') {
         const active = this.getActiveRacers();
         const minPos = Math.min(...active.map(x => x.pos));
         const lastRacers = active.filter(x => x.pos === minPos);
-        this.addLog(`📣 啦啦隊長 (${player.name}) 為最後一名加油！`, '📣');
-        lastRacers.forEach(lr => {
-          this.moveRacerBy(lr, 2, { isMain: false, chain: 1, reason: '啦啦隊加油' });
-        });
-        if (!this.checkRaceEnd()) {
-          this.moveRacerBy(racer, 1, { isMain: false, chain: 1, reason: '啦啦隊自嗨' });
-        }
-        this.triggerScoochers(playerId, 1);
+        this.addLog(`🎀 啦啦隊長 (${this.labelOf(racer)}) 為最後一名加油！`, '🎀', 'power');
+        lastRacers.forEach(lr => this.moveRacerBy(lr, 2, { isMain: false, chain: 1 }));
+        if (!this.checkRaceEnd()) this.moveRacerBy(racer, 1, { isMain: false, chain: 1 });
+        this.triggerScoochers(racer.key, 1);
       } else if (power === 'party_animal') {
-        const others = this.getActiveRacers().filter(o => o.playerId !== playerId);
-        this.addLog(`🎉 派對動物 (${player.name}) 開趴！把所有人拉近 1 格！`, '🎉');
+        const others = this.getActiveRacers().filter(o => o.key !== racer.key);
+        this.addLog(`🎉 派對動物 (${this.labelOf(racer)}) 開趴！拉近所有人 1 格！`, '🎉', 'power');
         others.forEach(o => {
-          if (o.pos < racer.pos) {
-            this.moveRacerBy(o, 1, { isMain: false, chain: 1, reason: '派對引力' });
-          } else if (o.pos > racer.pos) {
-            this.moveRacerBy(o, -1, { isMain: false, chain: 1, reason: '派對引力' });
-          }
+          if (o.pos < racer.pos) this.moveRacerBy(o, 1, { isMain: false, chain: 1 });
+          else if (o.pos > racer.pos) this.moveRacerBy(o, -1, { isMain: false, chain: 1 });
         });
-        this.triggerScoochers(playerId, 1);
+        this.triggerScoochers(racer.key, 1);
       } else if (power === 'duelist' && payload && payload.targetId) {
         const target = this.getRacer(payload.targetId);
         if (target && target.pos === racer.pos && !target.eliminated && target.finishedRank === null) {
           const r1 = rollD6();
           const r2 = rollD6();
-          const tp = this.getPlayer(target.playerId);
           if (r1 >= r2) {
-            this.addLog(`⚔️ 決鬥！${player.name} (${r1}) 擊敗 ${tp.name} (${r2})，前進 2 格！`, '⚔️');
-            this.moveRacerBy(racer, 2, { isMain: false, chain: 1, reason: '決鬥勝利' });
+            this.addLog(`⚔️ 決鬥！${this.labelOf(racer)}(${r1}) 擊敗 ${this.labelOf(target)}(${r2})，前進 2 格！`, '⚔️', 'power');
+            this.moveRacerBy(racer, 2, { isMain: false, chain: 1 });
           } else {
-            this.addLog(`⚔️ 決鬥！${tp.name} (${r2}) 反殺 ${player.name} (${r1})，${tp.name} 前進 2 格！`, '⚔️');
-            this.moveRacerBy(target, 2, { isMain: false, chain: 1, reason: '決鬥勝利' });
+            this.addLog(`⚔️ 決鬥！${this.labelOf(target)}(${r2}) 反殺 ${this.labelOf(racer)}(${r1})，前進 2 格！`, '⚔️', 'power');
+            this.moveRacerBy(target, 2, { isMain: false, chain: 1 });
           }
-          this.triggerScoochers(playerId, 1);
+          this.triggerScoochers(racer.key, 1);
         }
       } else if (power === 'genius' && payload && payload.guess >= 1 && payload.guess <= 6) {
         this.state.geniusGuess = payload.guess;
-        this.addLog(`🤓 天才 (${player.name}) 預測這把會擲出【${payload.guess}】！`, '🤓');
+        this.addLog(`🤓 天才 (${this.labelOf(racer)}) 預測這把會擲出【${payload.guess}】！`, '🤓', 'power');
       }
 
       if (this.checkRaceEnd()) {
         this.emit();
         return;
       }
-
       this.state.turnStage = 'CHOOSE_MAIN';
       this.emit();
     }
 
-    // --- STAND UP FROM TRIP ---
     doStandUp(playerId) {
       if (this.state.phase !== 'RACE' || this.state.turnStage !== 'CHOOSE_MAIN') return;
-      if (playerId !== this.getCurrentPlayerId()) return;
-      const racer = this.getRacer(playerId);
-      if (!racer.tripped) return;
+      const racer = this.getCurrentRacer();
+      if (!racer || racer.playerId !== playerId || !racer.tripped) return;
 
-      const player = this.getPlayer(playerId);
       racer.tripped = false;
-      this.addLog(`🩹 ${player.name} 拍拍灰塵站起來了（跳過本次主要移動）。`, '🩹');
-      this.finishTurn(playerId);
+      this.addLog(`🩹 ${this.labelOf(racer)} 拍拍灰塵站起來了（跳過主要移動）。`, '🩹');
+      this.finishTurn(racer.key);
       this.emit();
     }
 
-    // --- ALTERNATIVE MAIN MOVE (Legs / Flip Flop) ---
     doMainAlt(playerId, payload) {
       if (this.state.phase !== 'RACE' || this.state.turnStage !== 'CHOOSE_MAIN') return;
-      if (playerId !== this.getCurrentPlayerId()) return;
-      const racer = this.getRacer(playerId);
-      if (racer.tripped) return;
+      const racer = this.getCurrentRacer();
+      if (!racer || racer.playerId !== playerId || racer.tripped) return;
 
       const player = this.getPlayer(playerId);
       const power = this.getEffectivePower(racer);
 
       if (power === 'legs') {
-        this.addLog(`🦵 大長腿 (${player.name}) 不擲骰，穩穩前進 5 格！`, '🦵');
-        this.triggerScoochers(playerId, 1);
-        this.moveRacerBy(racer, 5, { isMain: true, chain: 1, reason: '大長腿' });
-        this.finishTurn(playerId);
+        player.stats.powers++;
+        this.addLog(`🦵 大長腿 (${this.labelOf(racer)}) 不擲骰，穩穩前進 5 格！`, '🦵', 'power');
+        this.triggerScoochers(racer.key, 1);
+        this.moveRacerBy(racer, 5, { isMain: true, chain: 1 });
+        this.finishTurn(racer.key);
         this.emit();
       } else if (power === 'flip_flop' && payload && payload.targetId) {
         const target = this.getRacer(payload.targetId);
-        if (target && !target.eliminated && target.finishedRank === null && target.playerId !== playerId) {
-          const tp = this.getPlayer(target.playerId);
+        if (target && !target.eliminated && target.finishedRank === null && target.key !== racer.key) {
+          player.stats.powers++;
           const tmp = racer.pos;
           racer.pos = target.pos;
           target.pos = tmp;
-          this.addLog(`🩴 夾腳拖 (${player.name}) 與 ${tp.name} 交換位置！（前往第 ${racer.pos} 格）`, '🩴');
-          this.triggerScoochers(playerId, 1);
+          this.addLog(`🩴 夾腳拖 (${this.labelOf(racer)}) 與 ${this.labelOf(target)} 交換位置！（前往第 ${racer.pos} 格）`, '🩴', 'power', { racerKey: racer.key, fromPos: tmp, toPos: racer.pos });
+          this.triggerScoochers(racer.key, 1);
           this.resolveLandingEffects(racer, false, 1);
           this.resolveLandingEffects(target, false, 1);
-          this.finishTurn(playerId);
+          this.finishTurn(racer.key);
           this.emit();
         }
       }
     }
 
-    // --- ROLL DICE ---
     doRollDice(playerId) {
       if (this.state.phase !== 'RACE' || this.state.turnStage !== 'CHOOSE_MAIN') return;
-      if (playerId !== this.getCurrentPlayerId()) return;
-      const racer = this.getRacer(playerId);
-      if (racer.tripped) return;
+      const racer = this.getCurrentRacer();
+      if (!racer || racer.playerId !== playerId || racer.tripped) return;
 
       const die = rollD6();
-      this.state.lastDice = { value: die, playerId, ts: Date.now() };
+      const player = this.getPlayer(playerId);
+      if (die === 6) player.stats.sixes++;
+      if (die === 1) player.stats.ones++;
+
+      this.state.lastDice = { value: die, playerId, racerKey: racer.key, ts: Date.now() };
       const power = this.getEffectivePower(racer);
 
       const hasDicemonger = this.getActiveRacers().some(r => this.getEffectivePower(r) === 'dicemonger');
       let rerollsLeft = 0;
       if (power === 'magician') rerollsLeft += 2;
       if (hasDicemonger) rerollsLeft += 1;
-
       const canRocket = (power === 'rocket_scientist');
 
       this.state.pendingRoll = {
@@ -669,21 +774,21 @@
         canRocket
       };
 
-      const player = this.getPlayer(playerId);
-      this.addLog(`🎲 ${player.name} 擲出了【${die}】！`, '🎲');
+      this.addLog(`🎲 ${this.labelOf(racer)} 擲出了【${die}】！`, '🎲', 'dice', { die, racerKey: racer.key });
 
       if (rerollsLeft > 0 || canRocket) {
         this.state.turnStage = 'AFTER_ROLL';
         this.emit();
       } else {
-        this.resolveFinalRoll(playerId, die, false);
+        this.resolveFinalRoll(racer.key, die, false);
         this.emit();
       }
     }
 
     doAfterRollDecision(playerId, decision) {
       if (this.state.phase !== 'RACE' || this.state.turnStage !== 'AFTER_ROLL') return;
-      if (playerId !== this.getCurrentPlayerId()) return;
+      const racer = this.getCurrentRacer();
+      if (!racer || racer.playerId !== playerId) return;
       const pr = this.state.pendingRoll;
       if (!pr) return;
 
@@ -691,293 +796,245 @@
 
       if (decision === 'REROLL' && pr.rerollsLeft > 0) {
         const newDie = rollD6();
-        this.state.lastDice = { value: newDie, playerId, ts: Date.now() };
+        if (newDie === 6) player.stats.sixes++;
+        if (newDie === 1) player.stats.ones++;
+        this.state.lastDice = { value: newDie, playerId, racerKey: racer.key, ts: Date.now() };
         pr.die = newDie;
         pr.rerollsLeft--;
 
         if (pr.magicianRerolls > 0) {
           pr.magicianRerolls--;
-          this.addLog(`🎩 魔術師 (${player.name}) 重擲出【${newDie}】！`, '🎩');
-          this.triggerScoochers(playerId, 1);
+          player.stats.powers++;
+          this.addLog(`🎩 魔術師 (${this.labelOf(racer)}) 重擲出【${newDie}】！`, '🎩', 'dice', { die: newDie });
+          this.triggerScoochers(racer.key, 1);
         } else if (pr.hasDicemonger && !pr.dicemongerUsed) {
           pr.dicemongerUsed = true;
-          this.addLog(`🎲 ${player.name} 使用骰子販子重擲出【${newDie}】！`, '🎲');
-          // Dicemonger moves 1 when another racer rerolls
+          this.addLog(`🎲 ${this.labelOf(racer)} 使用骰子販子重擲出【${newDie}】！`, '🎲', 'dice', { die: newDie });
           this.getActiveRacers().forEach(r => {
-            if (this.getEffectivePower(r) === 'dicemonger' && r.playerId !== playerId) {
-              const dp = this.getPlayer(r.playerId);
-              this.addLog(`🎲 骰子販子 (${dp.name}) 收到重擲費，前進 1 格！`, '🎲');
-              this.moveRacerBy(r, 1, { isMain: false, chain: 1, reason: '骰子販子' });
-              this.triggerScoochers(r.playerId, 1);
+            if (this.getEffectivePower(r) === 'dicemonger' && r.key !== racer.key) {
+              this.getPlayer(r.playerId).stats.powers++;
+              this.addLog(`🎲 骰子販子 (${this.labelOf(r)}) 收過路費前進 1 格！`, '🎲', 'power');
+              this.moveRacerBy(r, 1, { isMain: false, chain: 1 });
+              this.triggerScoochers(r.key, 1);
             }
           });
         }
 
-        if (this.checkRaceEnd()) {
-          this.emit();
-          return;
-        }
+        if (this.checkRaceEnd()) { this.emit(); return; }
         if (pr.rerollsLeft === 0 && !pr.canRocket) {
-          this.resolveFinalRoll(playerId, pr.die, false);
+          this.resolveFinalRoll(racer.key, pr.die, false);
         }
         this.emit();
       } else if (decision === 'ROCKET_DOUBLE' && pr.canRocket) {
-        this.addLog(`🚀 火箭科學家 (${player.name}) 啟動加倍推進（步數 ×2，之後絆倒）！`, '🚀');
-        this.triggerScoochers(playerId, 1);
-        this.resolveFinalRoll(playerId, pr.die, true);
+        player.stats.powers++;
+        this.addLog(`🚀 火箭科學家 (${this.labelOf(racer)}) 加倍推進（×2，之後絆倒）！`, '🚀', 'power');
+        this.triggerScoochers(racer.key, 1);
+        this.resolveFinalRoll(racer.key, pr.die, true);
         this.emit();
       } else if (decision === 'KEEP') {
-        this.resolveFinalRoll(playerId, pr.die, false);
+        this.resolveFinalRoll(racer.key, pr.die, false);
         this.emit();
       }
     }
 
-    resolveFinalRoll(playerId, die, rocketDoubled) {
-      const racer = this.getRacer(playerId);
-      const player = this.getPlayer(playerId);
+    resolveFinalRoll(racerKey, die, rocketDoubled) {
+      const racer = this.getRacer(racerKey);
+      const player = this.getPlayer(racer.playerId);
       const power = this.getEffectivePower(racer);
       this.state.pendingRoll = null;
 
-      // Check Genius prediction
       if (power === 'genius' && this.state.geniusGuess === die) {
-        this.addLog(`🤓 天才 (${player.name}) 神準猜中【${die}】！獲得額外一回合！`, '✨');
-        this.state.nextTurnOverride = playerId;
-        this.triggerScoochers(playerId, 1);
+        player.stats.powers++;
+        this.addLog(`🤓 天才 (${this.labelOf(racer)}) 神準猜中【${die}】！獲得額外一回合！`, '✨', 'power');
+        this.state.nextTurnOverride = racer.key;
+        this.triggerScoochers(racer.key, 1);
       }
 
-      // Check Skipper (on any 1)
       if (die === 1) {
-        const skipper = this.getActiveRacers().find(r => this.getEffectivePower(r) === 'skipper' && r.playerId !== playerId);
+        const skipper = this.getActiveRacers().find(r => this.getEffectivePower(r) === 'skipper' && r.key !== racer.key);
         if (skipper) {
-          const sp = this.getPlayer(skipper.playerId);
-          this.state.nextTurnOverride = skipper.playerId;
-          this.addLog(`🦘 插隊王 (${sp.name}) 看到 1，下回合直接插隊！`, '🦘');
-          this.triggerScoochers(skipper.playerId, 1);
+          this.getPlayer(skipper.playerId).stats.powers++;
+          this.state.nextTurnOverride = skipper.key;
+          this.addLog(`🦘 插隊王 (${this.labelOf(skipper)}) 看到 1，下回合直接插隊！`, '🦘', 'power');
+          this.triggerScoochers(skipper.key, 1);
         }
       }
 
-      // Check Inchworm (cancels another racer's 1)
       if (die === 1) {
-        const inchworm = this.getActiveRacers().find(r => this.getEffectivePower(r) === 'inchworm' && r.playerId !== playerId);
+        const inchworm = this.getActiveRacers().find(r => this.getEffectivePower(r) === 'inchworm' && r.key !== racer.key);
         if (inchworm) {
-          const ip = this.getPlayer(inchworm.playerId);
-          this.addLog(`🪱 尺蠖蟲 (${ip.name}) 偷走了 ${player.name} 的 1！自己前進 1 格！`, '🪱');
-          this.moveRacerBy(inchworm, 1, { isMain: false, chain: 1, reason: '尺蠖蟲偷步' });
-          this.triggerScoochers(inchworm.playerId, 1);
-          this.finishTurn(playerId);
+          this.getPlayer(inchworm.playerId).stats.powers++;
+          this.addLog(`🪱 尺蠖蟲 (${this.labelOf(inchworm)}) 偷走 ${this.labelOf(racer)} 的 1！自己前進 1 格！`, '🪱', 'power');
+          this.moveRacerBy(inchworm, 1, { isMain: false, chain: 1 });
+          this.triggerScoochers(inchworm.key, 1);
+          this.finishTurn(racer.key);
           return;
         }
       }
 
-      // Check Lackey (moves 2 when another racer rolls 6)
       if (die === 6) {
         this.getActiveRacers().forEach(r => {
-          if (this.getEffectivePower(r) === 'lackey' && r.playerId !== playerId) {
-            const lp = this.getPlayer(r.playerId);
-            this.addLog(`🙇 馬屁精 (${lp.name}) 拍手叫好，跟著前進 2 格！`, '🙇');
-            this.moveRacerBy(r, 2, { isMain: false, chain: 1, reason: '馬屁精' });
-            this.triggerScoochers(r.playerId, 1);
+          if (this.getEffectivePower(r) === 'lackey' && r.key !== racer.key) {
+            this.getPlayer(r.playerId).stats.powers++;
+            this.addLog(`🙇 馬屁精 (${this.labelOf(r)}) 拍手叫好，跟著前進 2 格！`, '🙇', 'power');
+            this.moveRacerBy(r, 2, { isMain: false, chain: 1 });
+            this.triggerScoochers(r.key, 1);
           }
         });
         if (this.checkRaceEnd()) return;
       }
 
-      // Check Sisyphus rolling 6
       if (power === 'sisyphus' && die === 6) {
+        const fromPos = racer.pos;
         racer.pos = 0;
         if (racer.sisyphusChips > 0) {
           racer.sisyphusChips--;
           player.bonusPts = Math.max(0, player.bonusPts - 1);
           player.score = Math.max(0, player.score - 1);
         }
-        this.addLog(`🪨 西西弗斯 (${player.name}) 擲出 6！石頭滾回起點，扣除 1 分！`, '💥');
-        this.finishTurn(playerId);
+        this.addLog(`🪨 西西弗斯 (${this.labelOf(racer)}) 擲出 6！滾回起點並扣 1 分！`, '💥', 'trip', { racerKey: racer.key, fromPos, toPos: 0 });
+        this.finishTurn(racer.key);
         return;
       }
 
-      // Calculate final movement steps
       let steps = die;
-
-      // Alchemist: 1 or 2 becomes 4
       if (power === 'alchemist' && (die === 1 || die === 2)) {
         steps = 4;
-        this.addLog(`⚗️ 煉金術師 (${player.name}) 點石成金！${die} 變成前進 4 格！`, '⚗️');
-        this.triggerScoochers(playerId, 1);
+        player.stats.powers++;
+        this.addLog(`⚗️ 煉金術師 (${this.labelOf(racer)}) 點石成金！${die} 變成前進 4 格！`, '⚗️', 'power');
+        this.triggerScoochers(racer.key, 1);
       }
-
-      // Rocket Scientist double
-      if (rocketDoubled) {
-        steps *= 2;
-      }
-
-      // Hare: +2
-      if (power === 'hare') {
-        steps += 2;
-      }
-
-      // Blimp: +3 before secondCorner (20), -1 at/after 20
+      if (rocketDoubled) steps *= 2;
+      if (power === 'hare') steps += 2;
       if (power === 'blimp') {
         const track = window.MA_TRACKS[this.state.trackId];
-        if (racer.pos < track.secondCorner) {
-          steps += 3;
-        } else {
-          steps -= 1;
-        }
+        steps += racer.pos < track.secondCorner ? 3 : -1;
       }
 
-      // Coach: +1 for everyone on Coach's space
-      const coachesOnSpace = this.getActiveRacers().filter(
-        r => this.getEffectivePower(r) === 'coach' && r.pos === racer.pos
-      );
-      if (coachesOnSpace.length > 0) {
-        steps += coachesOnSpace.length;
-        this.addLog(`📣 教練加油！${player.name} 額外 +${coachesOnSpace.length} 步！`, '📣');
+      const coaches = this.getActiveRacers().filter(r => this.getEffectivePower(r) === 'coach' && r.pos === racer.pos);
+      if (coaches.length > 0) {
+        steps += coaches.length;
+        this.addLog(`📣 教練加油！${this.labelOf(racer)} 額外 +${coaches.length} 步！`, '📣', 'power');
       }
 
-      // Party Animal: +1 for each other racer on its space
       if (power === 'party_animal') {
-        const sameSpace = this.getActiveRacers().filter(o => o.playerId !== playerId && o.pos === racer.pos).length;
-        if (sameSpace > 0) {
-          steps += sameSpace;
-          this.addLog(`🎉 派對動物人多勢眾，額外 +${sameSpace} 步！`, '🎉');
+        const same = this.getActiveRacers().filter(o => o.key !== racer.key && o.pos === racer.pos).length;
+        if (same > 0) {
+          steps += same;
+          this.addLog(`🎉 派對動物人多勢眾，額外 +${same} 步！`, '🎉', 'power');
         }
       }
 
-      // Gunk: all OTHER racers get -1 to main move
-      const gunks = this.getActiveRacers().filter(
-        r => this.getEffectivePower(r) === 'gunk' && r.playerId !== playerId
-      );
-      if (gunks.length > 0) {
-        steps = Math.max(0, steps - gunks.length);
-      }
+      const gunks = this.getActiveRacers().filter(r => this.getEffectivePower(r) === 'gunk' && r.key !== racer.key);
+      if (gunks.length > 0) steps = Math.max(0, steps - gunks.length);
 
       steps = Math.max(0, steps);
-      this.moveRacerBy(racer, steps, { isMain: true, chain: 1, reason: '主要移動' });
+      this.moveRacerBy(racer, steps, { isMain: true, chain: 1 });
 
       if (rocketDoubled && !racer.eliminated && racer.finishedRank === null) {
         racer.tripped = true;
-        this.addLog(`💥 火箭科學家 (${player.name}) 過熱絆倒了！`, '💥');
+        player.stats.trips++;
+        this.addLog(`💥 火箭科學家 (${this.labelOf(racer)}) 過熱絆倒了！`, '💥', 'trip');
       }
 
-      this.finishTurn(playerId);
+      this.finishTurn(racer.key);
     }
 
     // --- CORE MOVEMENT ENGINE ---
     moveRacerBy(racer, delta, opts = {}) {
       if (!racer || racer.eliminated || racer.finishedRank !== null) return;
       const chain = opts.chain || 1;
-      if (chain > MAX_CHAIN) return;
-      if (delta === 0) return;
+      if (chain > MAX_CHAIN || delta === 0) return;
 
       const track = window.MA_TRACKS[this.state.trackId];
       const player = this.getPlayer(racer.playerId);
       const power = this.getEffectivePower(racer);
       const startPos = racer.pos;
 
-      // Remember Suckerfish riders on startPos (if moving forward)
       const suckerfishRiders = delta > 0
-        ? this.getActiveRacers().filter(
-            o => o.playerId !== racer.playerId &&
-                 o.pos === startPos &&
-                 this.getEffectivePower(o) === 'suckerfish'
-          )
+        ? this.getActiveRacers().filter(o => o.key !== racer.key && o.pos === startPos && this.getEffectivePower(o) === 'suckerfish')
         : [];
 
-      // Compute target position
       let targetPos = startPos;
       if (delta > 0 && power === 'leaptoad') {
-        // Leaptoad skips spaces occupied by other racers
-        let remaining = delta;
-        let cursor = startPos;
-        while (remaining > 0 && cursor < track.length) {
-          cursor++;
-          const occupied = this.getActiveRacers().some(o => o.playerId !== racer.playerId && o.pos === cursor);
-          if (!occupied || cursor >= track.length) {
-            remaining--;
-          }
+        let rem = delta;
+        let cur = startPos;
+        while (rem > 0 && cur < track.length) {
+          cur++;
+          const occ = this.getActiveRacers().some(o => o.key !== racer.key && o.pos === cur);
+          if (!occ || cur >= track.length) rem--;
         }
-        targetPos = cursor;
+        targetPos = cur;
       } else {
         targetPos = startPos + delta;
       }
 
-      // Stickler check: other racers must land EXACTLY on finish line (30)
-      const sticklerInRace = this.getActiveRacers().some(
-        o => o.playerId !== racer.playerId && this.getEffectivePower(o) === 'stickler'
-      );
-      if (sticklerInRace && targetPos > track.length) {
-        this.addLog(`📏 死板鬼發威！${player.name} 超過終點格，原地不動！`, '📏');
-        this.triggerScoochers(racer.playerId, chain + 1);
+      const stickler = this.getActiveRacers().some(o => o.key !== racer.key && this.getEffectivePower(o) === 'stickler');
+      if (stickler && targetPos > track.length) {
+        this.addLog(`📏 死板鬼發威！${this.labelOf(racer)} 超過終點格，原地不動！`, '📏', 'power');
+        this.triggerScoochers(racer.key, chain + 1);
         return;
       }
 
-      // Clamp between 0 and track.length
       targetPos = Math.max(0, Math.min(track.length, targetPos));
 
-      // Huge Baby check: no other racer can share Huge Baby's space; land 1 behind
       if (targetPos < track.length) {
-        const hugeBaby = this.getActiveRacers().find(
-          o => o.playerId !== racer.playerId &&
-               this.getEffectivePower(o) === 'huge_baby' &&
-               o.pos === targetPos
-        );
+        const hugeBaby = this.getActiveRacers().find(o => o.key !== racer.key && this.getEffectivePower(o) === 'huge_baby' && o.pos === targetPos);
         if (hugeBaby) {
           targetPos = Math.max(0, targetPos - 1);
-          this.addLog(`👶 巨嬰佔滿了這格，${player.name} 被擠到第 ${targetPos} 格！`, '👶');
+          this.addLog(`👶 巨嬰佔滿這格，${this.labelOf(racer)} 被擠到第 ${targetPos} 格！`, '👶', 'power');
         }
       }
 
       racer.pos = targetPos;
+      player.stats.stepsMoved += Math.abs(targetPos - startPos);
+      this.pushEvent('🏃', `${this.labelOf(racer)} 移動至第 ${targetPos} 格`, 'move', {
+        racerKey: racer.key,
+        fromPos: startPos,
+        toPos: targetPos
+      });
 
-      // Check finish line!
       if (racer.pos >= track.length) {
         this.handleFinish(racer);
         if (this.checkRaceEnd()) return;
       }
 
-      // Check passing effects (only when moving forward: startPos < o.pos < targetPos)
       if (targetPos > startPos) {
-        const passedRacers = this.getActiveRacers().filter(
-          o => o.playerId !== racer.playerId && o.pos > startPos && o.pos < targetPos
-        );
+        const passed = this.getActiveRacers().filter(o => o.key !== racer.key && o.pos > startPos && o.pos < targetPos);
 
-        // Centaur: kicks passed racers back 2
-        if (power === 'centaur' && passedRacers.length > 0) {
-          passedRacers.forEach(pr => {
-            const pp = this.getPlayer(pr.playerId);
-            this.addLog(`🐴 半人馬 (${player.name}) 把 ${pp.name} 踢退 2 格！`, '🐴');
-            this.moveRacerBy(pr, -2, { isMain: false, chain: chain + 1, reason: '半人馬飛踢' });
+        if (power === 'centaur' && passed.length > 0) {
+          player.stats.powers++;
+          passed.forEach(pr => {
+            this.addLog(`🐴 半人馬 (${this.labelOf(racer)}) 把 ${this.labelOf(pr)} 踢退 2 格！`, '🐴', 'power');
+            this.moveRacerBy(pr, -2, { isMain: false, chain: chain + 1 });
           });
-          this.triggerScoochers(racer.playerId, chain + 1);
+          this.triggerScoochers(racer.key, chain + 1);
         }
 
-        // Banana: trips anyone who passes it
-        passedRacers.forEach(pr => {
+        passed.forEach(pr => {
           if (this.getEffectivePower(pr) === 'banana' && !racer.eliminated && racer.finishedRank === null) {
             racer.tripped = true;
-            const bp = this.getPlayer(pr.playerId);
-            this.addLog(`🍌 ${player.name} 踩到 ${bp.name} 的香蕉皮滑倒了！`, '🍌');
-            this.triggerScoochers(pr.playerId, chain + 1);
+            player.stats.trips++;
+            this.getPlayer(pr.playerId).stats.powers++;
+            this.addLog(`🍌 ${this.labelOf(racer)} 踩到 ${this.labelOf(pr)} 的香蕉皮滑倒了！`, '🍌', 'trip');
+            this.triggerScoochers(pr.key, chain + 1);
           }
         });
       }
 
-      // Suckerfish ride along
       if (suckerfishRiders.length > 0 && targetPos > startPos && chain < MAX_CHAIN) {
-        const movedDist = targetPos - startPos;
+        const dist = targetPos - startPos;
         suckerfishRiders.forEach(sf => {
           if (!sf.eliminated && sf.finishedRank === null) {
-            const sp = this.getPlayer(sf.playerId);
-            this.addLog(`🐟 吸盤魚 (${sp.name}) 搭便車跟著前進 ${movedDist} 格！`, '🐟');
-            this.moveRacerBy(sf, movedDist, { isMain: false, chain: chain + 1, reason: '吸盤魚搭便車' });
-            this.triggerScoochers(sf.playerId, chain + 1);
+            this.getPlayer(sf.playerId).stats.powers++;
+            this.addLog(`🐟 吸盤魚 (${this.labelOf(sf)}) 搭便車前進 ${dist} 格！`, '🐟', 'power');
+            this.moveRacerBy(sf, dist, { isMain: false, chain: chain + 1 });
+            this.triggerScoochers(sf.key, chain + 1);
           }
         });
       }
 
       if (this.checkRaceEnd()) return;
-
-      // Landing effects (Track Space -> Active -> Others)
       if (!racer.eliminated && racer.finishedRank === null) {
         this.resolveLandingEffects(racer, opts.isMain, chain);
       }
@@ -988,76 +1045,73 @@
       const track = window.MA_TRACKS[this.state.trackId];
       const player = this.getPlayer(racer.playerId);
 
-      // 1. Track Space Effects (Wild Wilds)
       const space = track.spaces[racer.pos];
       if (space) {
         if (space.type === 'move') {
-          this.addLog(`${space.icon} ${player.name} 踩到賽道機關（${space.label}）！`, space.icon);
-          this.moveRacerBy(racer, space.delta, { isMain: false, chain: chain + 1, reason: '賽道機關' });
-          return; // New landing will resolve after move
+          this.addLog(`${space.icon} ${this.labelOf(racer)} 踩到賽道機關（${space.label}）！`, space.icon, 'power');
+          this.moveRacerBy(racer, space.delta, { isMain: false, chain: chain + 1 });
+          return;
         } else if (space.type === 'trip') {
           racer.tripped = true;
-          this.addLog(`🪨 ${player.name} 踩到絆腳石跌倒了！`, '🪨');
+          player.stats.trips++;
+          this.addLog(`🪨 ${this.labelOf(racer)} 踩到絆腳石跌倒了！`, '🪨', 'trip');
         } else if (space.type === 'star') {
           player.bonusPts += space.points;
           player.score += space.points;
-          this.addLog(`${space.icon} ${player.name} 踩到分數星，獲得 +${space.points} 分！`, space.icon);
+          this.addLog(`${space.icon} ${this.labelOf(racer)} 踩到分數星 +${space.points} 分！`, space.icon, 'power');
         }
       }
 
       if (this.checkRaceEnd()) return;
 
-      // 2. Check racers sharing this space
       const onSpace = this.getActiveRacers().filter(o => o.pos === racer.pos);
 
-      // Baba Yaga: trips any other racer sharing its space
       if (onSpace.length > 1) {
         const hasBaba = onSpace.some(o => this.getEffectivePower(o) === 'baba_yaga');
         if (hasBaba) {
           onSpace.forEach(o => {
             if (this.getEffectivePower(o) !== 'baba_yaga' && !o.tripped) {
               o.tripped = true;
-              const op = this.getPlayer(o.playerId);
-              this.addLog(`🧙‍♀️ 芭芭雅嘎詛咒！${op.name} 立刻絆倒！`, '🧙‍♀️');
+              this.getPlayer(o.playerId).stats.trips++;
+              this.addLog(`🧙‍♀️ 芭芭雅嘎詛咒！${this.labelOf(o)} 立刻絆倒！`, '🧙‍♀️', 'trip');
             }
           });
         }
       }
 
-      // M.O.U.T.H.: when M.O.U.T.H. stops on a space with exactly 1 other racer, eliminate that racer!
       if (this.getEffectivePower(racer) === 'mouth' && onSpace.length === 2 && racer.pos > 0) {
-        const victim = onSpace.find(o => o.playerId !== racer.playerId);
+        const victim = onSpace.find(o => o.key !== racer.key);
         if (victim) {
           victim.eliminated = true;
-          this.state.eliminatedOrder.push(victim.playerId);
-          const vp = this.getPlayer(victim.playerId);
-          this.addLog(`👄 大嘴怪 (${player.name}) 一口吃掉了 ${vp.name}！淘汰出局！`, '👄');
-          this.triggerScoochers(racer.playerId, chain + 1);
+          this.getPlayer(victim.playerId).stats.eliminated++;
+          player.stats.powers++;
+          this.state.eliminatedOrder.push(victim.key);
+          this.addLog(`👄 大嘴怪 (${this.labelOf(racer)}) 一口吃掉了 ${this.labelOf(victim)}！`, '👄', 'eliminate');
+          this.triggerScoochers(racer.key, chain + 1);
           if (this.checkRaceEnd()) return;
         }
       }
 
-      // Romantic: moves 2 when any racer stops on a space with exactly 2 racers
-      const updatedOnSpace = this.getActiveRacers().filter(o => o.pos === racer.pos);
-      if (updatedOnSpace.length === 2 && racer.pos > 0) {
+      const updated = this.getActiveRacers().filter(o => o.pos === racer.pos);
+      if (updated.length === 2 && racer.pos > 0) {
         this.getActiveRacers().forEach(rom => {
           if (this.getEffectivePower(rom) === 'romantic') {
-            const rp = this.getPlayer(rom.playerId);
-            this.addLog(`💘 浪漫主義者 (${rp.name}) 看到成雙成對，開心前進 2 格！`, '💘');
-            this.moveRacerBy(rom, 2, { isMain: false, chain: chain + 1, reason: '浪漫心動' });
-            this.triggerScoochers(rom.playerId, chain + 1);
+            this.getPlayer(rom.playerId).stats.powers++;
+            this.addLog(`💘 浪漫主義者 (${this.labelOf(rom)}) 心動前進 2 格！`, '💘', 'power');
+            this.moveRacerBy(rom, 2, { isMain: false, chain: chain + 1 });
+            this.triggerScoochers(rom.key, chain + 1);
           }
         });
       }
     }
 
-    triggerScoochers(sourcePlayerId, chain) {
+    triggerScoochers(sourceKey, chain) {
       if (chain > MAX_CHAIN) return;
       this.getActiveRacers().forEach(r => {
-        if (this.getEffectivePower(r) === 'scoocher' && r.playerId !== sourcePlayerId) {
-          const sp = this.getPlayer(r.playerId);
-          this.addLog(`🐛 跟屁蟲 (${sp.name}) 蹭熱度前進 1 格！`, '🐛');
-          this.moveRacerBy(r, 1, { isMain: false, chain: chain + 1, reason: '跟屁蟲' });
+        if (this.getEffectivePower(r) === 'scoocher' && r.key !== sourceKey) {
+          this.getPlayer(r.playerId).stats.powers++;
+          this.addLog(`🐛 跟屁蟲 (${this.labelOf(r)}) 蹭熱度前進 1 格！`, '🐛', 'power');
+          this.moveRacerBy(r, 1, { isMain: false, chain: chain + 1 });
         }
       });
     }
@@ -1066,38 +1120,33 @@
       if (racer.finishedRank !== null) return;
       const rank = this.state.finishOrder.length + 1;
       racer.finishedRank = rank;
-      this.state.finishOrder.push(racer.playerId);
-      const player = this.getPlayer(racer.playerId);
+      this.state.finishOrder.push(racer.key);
       const medal = rank === 1 ? '🥇 第 1 名' : '🥈 第 2 名';
-      this.addLog(`🎉 ${player.name} 衝過終點線，奪得 ${medal}！`, rank === 1 ? '🥇' : '🥈');
+      this.addLog(`🎉 ${this.labelOf(racer)} 衝過終點奪得 ${medal}！`, rank === 1 ? '🥇' : '🥈', 'finish');
 
-      // Check Mastermind prediction if this is 1st place!
       if (rank === 1) {
-        const mastermind = this.getActiveRacers().find(
-          r => this.getEffectivePower(r) === 'mastermind' && r.mastermindTarget === racer.playerId
-        );
-        if (mastermind) {
-          mastermind.finishedRank = 2;
-          this.state.finishOrder.push(mastermind.playerId);
-          const mp = this.getPlayer(mastermind.playerId);
-          this.addLog(`🧠 幕後黑手 (${mp.name}) 神準預測奪冠者！比賽立刻結束並直接獲得 🥈 第 2 名！`, '🧠');
+        const mm = this.getActiveRacers().find(r => this.getEffectivePower(r) === 'mastermind' && r.mastermindTarget === racer.key);
+        if (mm) {
+          mm.finishedRank = 2;
+          this.state.finishOrder.push(mm.key);
+          this.getPlayer(mm.playerId).stats.powers++;
+          this.addLog(`🧠 幕後黑手 (${this.labelOf(mm)}) 神準猜中冠軍，直接拿下 🥈 第 2 名！`, '🧠', 'finish');
         }
       }
     }
 
-    finishTurn(playerId) {
+    finishTurn(racerKey) {
       if (this.checkRaceEnd()) return;
 
-      // Heckler: moves 2 when a racer ends turn within 1 space of its turnStartPos
-      const racer = this.getRacer(playerId);
+      const racer = this.getRacer(racerKey);
       if (racer && !racer.eliminated && racer.finishedRank === null) {
         if (Math.abs(racer.pos - racer.turnStartPos) <= 1) {
           this.getActiveRacers().forEach(h => {
-            if (this.getEffectivePower(h) === 'heckler' && h.playerId !== playerId) {
-              const hp = this.getPlayer(h.playerId);
-              this.addLog(`🗣️ 毒舌觀眾 (${hp.name}) 嘲笑跑太慢，自己前進 2 格！`, '🗣️');
-              this.moveRacerBy(h, 2, { isMain: false, chain: 1, reason: '毒舌嘲笑' });
-              this.triggerScoochers(h.playerId, 1);
+            if (this.getEffectivePower(h) === 'heckler' && h.key !== racerKey) {
+              this.getPlayer(h.playerId).stats.powers++;
+              this.addLog(`🗣️ 毒舌觀眾 (${this.labelOf(h)}) 嘲笑太慢，前進 2 格！`, '🗣️', 'power');
+              this.moveRacerBy(h, 2, { isMain: false, chain: 1 });
+              this.triggerScoochers(h.key, 1);
             }
           });
         }
@@ -1105,12 +1154,11 @@
 
       if (this.checkRaceEnd()) return;
 
-      // Advance turn
       if (this.state.nextTurnOverride) {
-        const targetIdx = this.state.turnOrder.indexOf(this.state.nextTurnOverride);
+        const idx = this.state.turnOrder.indexOf(this.state.nextTurnOverride);
         this.state.nextTurnOverride = null;
-        if (targetIdx !== -1) {
-          this.state.currentTurnIdx = targetIdx;
+        if (idx !== -1) {
+          this.state.currentTurnIdx = idx;
           this.startTurn();
           return;
         }
@@ -1125,12 +1173,10 @@
       const active = this.getActiveRacers();
       const finishedCount = this.state.finishOrder.length;
 
-      // Race ends when 2 racers finish, or <= 0 active racers remain, or only 1 active left and 1 already finished
-      if (finishedCount >= 2 || active.length === 0 || (finishedCount === 1 && active.length === 0)) {
+      if (finishedCount >= 2 || active.length === 0) {
         this.concludeRace();
         return true;
       }
-      // If only 1 racer remains active (everyone else eliminated) and nobody finished yet, that racer wins 1st!
       if (finishedCount === 0 && active.length === 1 && this.state.racers.length > 1) {
         this.handleFinish(active[0]);
         this.concludeRace();
@@ -1141,59 +1187,101 @@
 
     concludeRace() {
       const raceCfg = window.MA_RACES[this.state.raceIndex];
-      const firstId = this.state.finishOrder[0] || null;
-      const secondId = this.state.finishOrder[1] || null;
+      const firstKey = this.state.finishOrder[0] || null;
+      const secondKey = this.state.finishOrder[1] || null;
+      const r1 = firstKey ? this.getRacer(firstKey) : null;
+      const r2 = secondKey ? this.getRacer(secondKey) : null;
 
-      if (firstId) {
-        const p1 = this.getPlayer(firstId);
+      if (r1) {
+        const p1 = this.getPlayer(r1.playerId);
         p1.score += raceCfg.gold;
         p1.goldCount += 1;
-        const r1 = this.getRacer(firstId);
-        if (r1 && !this.state.pastWinners.includes(r1.racerId)) {
+        if (!this.state.pastWinners.includes(r1.racerId)) {
           this.state.pastWinners.push(r1.racerId);
         }
       }
-      if (secondId) {
-        const p2 = this.getPlayer(secondId);
+      if (r2) {
+        const p2 = this.getPlayer(r2.playerId);
         p2.score += raceCfg.silver;
         p2.silverCount += 1;
       }
 
       this.state.raceSummary = {
         raceNum: raceCfg.raceNum,
-        trackId: raceCfg.track,
-        firstId,
-        secondId,
+        trackId: this.state.trackId,
+        firstKey,
+        secondKey,
+        firstPlayerId: r1 ? r1.playerId : null,
+        secondPlayerId: r2 ? r2.playerId : null,
         goldPts: raceCfg.gold,
         silverPts: raceCfg.silver
       };
 
-      // Determine next race's starting player (farthest behind or first eliminated)
-      let nextStarter = this.state.eliminatedOrder[0];
-      if (!nextStarter) {
+      // Next race starter = player of farthest behind or first eliminated racer
+      let nextStarterPid = null;
+      if (this.state.eliminatedOrder.length > 0) {
+        const er = this.getRacer(this.state.eliminatedOrder[0]);
+        if (er) nextStarterPid = er.playerId;
+      }
+      if (!nextStarterPid) {
         const unfinished = this.state.racers.filter(r => r.finishedRank === null && !r.eliminated);
         if (unfinished.length > 0) {
           unfinished.sort((a, b) => a.pos - b.pos);
-          nextStarter = unfinished[0].playerId;
+          nextStarterPid = unfinished[0].playerId;
         }
       }
-      if (nextStarter) {
-        const idx = this.state.turnOrder.indexOf(nextStarter);
-        if (idx > 0) {
-          this.state.turnOrder = this.state.turnOrder.slice(idx).concat(this.state.turnOrder.slice(0, idx));
-        }
+      const basePids = this.state.players.map(p => p.id);
+      if (nextStarterPid) {
+        const idx = basePids.indexOf(nextStarterPid);
+        this.state.nextRacePlayerOrder = idx > 0 ? basePids.slice(idx).concat(basePids.slice(0, idx)) : basePids;
       }
 
       this.state.phase = 'RACE_OVER';
-      this.addLog(`🏆 第 ${raceCfg.raceNum} 場比賽結束！`, '🏆');
+      this.addLog(`🏆 第 ${raceCfg.raceNum} 場比賽結束！`, '🏆', 'finish');
+    }
+
+    computeMvpAwards() {
+      const ps = this.state.players;
+      const awards = [];
+
+      const pickTop = (fn) => {
+        let best = null;
+        let max = 0;
+        ps.forEach(p => {
+          const v = fn(p);
+          if (v > max) { max = v; best = p; }
+        });
+        return best && max > 0 ? { player: best, value: max } : null;
+      };
+
+      const tripKing = pickTop(p => p.stats.trips);
+      if (tripKing) awards.push({ icon: '🍌', title: '跌倒王', winner: tripKing.player.name, detail: `全場跌倒 ${tripKing.value} 次` });
+
+      const lucky6 = pickTop(p => p.stats.sixes);
+      if (lucky6) awards.push({ icon: '🎲', title: '歐皇附體', winner: lucky6.player.name, detail: `擲出 ${lucky6.value} 次 6 點` });
+
+      const unlucky1 = pickTop(p => p.stats.ones);
+      if (unlucky1) awards.push({ icon: '😭', title: '非洲酋長', winner: unlucky1.player.name, detail: `擲出 ${unlucky1.value} 次 1 點` });
+
+      const chaosKing = pickTop(p => p.stats.powers);
+      if (chaosKing) awards.push({ icon: '⚡', title: '搞事之王', winner: chaosKing.player.name, detail: `發動能力 ${chaosKing.value} 次` });
+
+      const eaten = pickTop(p => p.stats.eliminated);
+      if (eaten) awards.push({ icon: '💀', title: '最慘苦主', winner: eaten.player.name, detail: `慘遭淘汰 ${eaten.value} 次` });
+
+      const runner = pickTop(p => p.stats.stepsMoved);
+      if (runner) awards.push({ icon: '🏃', title: '鐵人跑者', winner: runner.player.name, detail: `累計狂奔 ${runner.value} 格` });
+
+      return awards.slice(0, 4);
     }
 
     doNextRace() {
       if (this.state.phase !== 'RACE_OVER') return;
       if (this.state.raceIndex + 1 >= this.state.totalRaces) {
         this.state.phase = 'GAME_OVER';
+        this.state.mvpAwards = this.computeMvpAwards();
         const sorted = this.state.players.slice().sort((a, b) => b.score - a.score);
-        this.addLog(`👑 全場總冠軍：${sorted[0].name}（${sorted[0].score} 分）！`, '👑');
+        this.addLog(`👑 全場總冠軍：${sorted[0].name}（${sorted[0].score} 分）！`, '👑', 'finish');
         this.emit();
         return;
       }
@@ -1208,17 +1296,19 @@
       this.state.racers = [];
       this.state.draft = null;
       this.state.raceSummary = null;
+      this.state.mvpAwards = null;
       this.state.logs = [];
+      this.state.recentEvents = [];
       this.emit();
     }
 
-    // --- SANITIZE STATE FOR CLIENT ---
     getStateForPlayer(viewerId) {
       const copy = JSON.parse(JSON.stringify(this.state));
       if (copy.phase === 'SELECT_RACER') {
         const masked = {};
         for (const pid of Object.keys(copy.selections)) {
-          masked[pid] = pid === viewerId ? copy.selections[pid] : 'LOCKED';
+          const arr = copy.selections[pid] || [];
+          masked[pid] = pid === viewerId ? arr : arr.map(() => 'LOCKED');
         }
         copy.selections = masked;
       }
@@ -1226,70 +1316,76 @@
     }
 
     // --- AI BOT CONTROLLER ---
+    runAIDraftPick(pid) {
+      const d = this.state.draft;
+      if (!d || d.pool.length === 0) return;
+      const tierScore = { S: 4, A: 3, B: 2, C: 1 };
+      const sorted = d.pool.slice().sort((a, b) => {
+        return (tierScore[window.MA_RACER_MAP[b].tier] || 1) - (tierScore[window.MA_RACER_MAP[a].tier] || 1) + (Math.random() - 0.5);
+      });
+      this.doDraftPick(pid, sorted[0]);
+    }
+
     scheduleAI() {
       if (this.aiTimer) {
         clearTimeout(this.aiTimer);
         this.aiTimer = null;
       }
-
       const st = this.state;
 
       if (st.phase === 'DRAFT') {
         const pid = st.draft.order[st.draft.pickIndex];
         const p = this.getPlayer(pid);
-        if (p && p.isAI) {
-          this.aiTimer = setTimeout(() => {
-            const tierScore = { S: 4, A: 3, B: 2, C: 1 };
-            const sorted = st.draft.pool.slice().sort((a, b) => {
-              return (tierScore[window.MA_RACER_MAP[b].tier] || 1) - (tierScore[window.MA_RACER_MAP[a].tier] || 1) + (Math.random() - 0.5);
-            });
-            this.doDraftPick(pid, sorted[0]);
-          }, 650);
+        if (this.isPlayerBotControlled(p)) {
+          this.aiTimer = setTimeout(() => this.runAIDraftPick(pid), 600);
         }
       } else if (st.phase === 'SELECT_RACER') {
-        const pendingAI = st.players.find(p => p.isAI && !st.selections[p.id]);
+        const pendingAI = st.players.find(p => this.isPlayerBotControlled(p) && (st.selections[p.id] || []).length < st.racersPerPlayer);
         if (pendingAI) {
           this.aiTimer = setTimeout(() => {
-            const avail = pendingAI.hand.filter(id => !pendingAI.used.includes(id));
-            const pick = avail[Math.floor(Math.random() * avail.length)];
-            this.doSelectRacer(pendingAI.id, pick);
-          }, 500);
+            const picked = st.selections[pendingAI.id] || [];
+            const avail = pendingAI.hand.filter(id => !pendingAI.used.includes(id) && !picked.includes(id));
+            if (avail.length > 0) {
+              const pick = avail[Math.floor(Math.random() * avail.length)];
+              this.doSelectRacer(pendingAI.id, pick);
+            }
+          }, 450);
         }
       } else if (st.phase === 'BEFORE_RACE') {
         const item = st.beforeRaceQueue[0];
         if (item) {
           const p = this.getPlayer(item.playerId);
-          if (p && p.isAI) {
+          if (this.isPlayerBotControlled(p)) {
             this.aiTimer = setTimeout(() => {
               const choice = item.options[Math.floor(Math.random() * item.options.length)];
               this.doBeforeRaceChoice(item.playerId, choice);
-            }, 600);
+            }, 550);
           }
         }
       } else if (st.phase === 'RACE') {
-        const pid = this.getCurrentPlayerId();
-        const p = this.getPlayer(pid);
-        if (p && p.isAI) {
-          this.aiTimer = setTimeout(() => this.runAITurnStep(pid), 750);
+        const r = this.getCurrentRacer();
+        if (r && this.isPlayerBotControlled(this.getPlayer(r.playerId))) {
+          this.aiTimer = setTimeout(() => this.runAITurnStep(r.key), 850);
         }
       }
     }
 
-    runAITurnStep(pid) {
-      if (this.state.phase !== 'RACE' || this.getCurrentPlayerId() !== pid) return;
-      const racer = this.getRacer(pid);
+    runAITurnStep(racerKey) {
+      if (this.state.phase !== 'RACE' || this.getCurrentRacerKey() !== racerKey) return;
+      const racer = this.getRacer(racerKey);
+      const pid = racer.playerId;
       const power = this.getEffectivePower(racer);
 
       if (this.state.turnStage === 'BEFORE_MAIN') {
-        const others = this.getActiveRacers().filter(o => o.playerId !== pid);
+        const others = this.getActiveRacers().filter(o => o.key !== racerKey);
         if (power === 'hypnotist') {
           const leader = others.slice().sort((a, b) => b.pos - a.pos)[0];
           if (leader && leader.pos > racer.pos) {
-            this.doBeforeMainPower(pid, { targetId: leader.playerId });
+            this.doBeforeMainPower(pid, { targetId: leader.key });
             return;
           }
         } else if (power === 'third_wheel') {
-          const spaces = this.getTwoRacerSpaces(pid).filter(s => s > racer.pos);
+          const spaces = this.getTwoRacerSpaces(racerKey).filter(s => s > racer.pos);
           if (spaces.length > 0) {
             this.doBeforeMainPower(pid, { targetSpace: Math.max(...spaces) });
             return;
@@ -1300,7 +1396,7 @@
         } else if (power === 'duelist') {
           const foe = others.find(o => o.pos === racer.pos);
           if (foe) {
-            this.doBeforeMainPower(pid, { targetId: foe.playerId });
+            this.doBeforeMainPower(pid, { targetId: foe.key });
             return;
           }
         } else if (power === 'genius') {
@@ -1312,18 +1408,12 @@
       }
 
       if (this.state.turnStage === 'CHOOSE_MAIN') {
-        if (racer.tripped) {
-          this.doStandUp(pid);
-          return;
-        }
-        if (power === 'legs') {
-          this.doMainAlt(pid, {});
-          return;
-        }
+        if (racer.tripped) { this.doStandUp(pid); return; }
+        if (power === 'legs') { this.doMainAlt(pid, {}); return; }
         if (power === 'flip_flop') {
-          const leader = this.getActiveRacers().filter(o => o.playerId !== pid).sort((a, b) => b.pos - a.pos)[0];
+          const leader = this.getActiveRacers().filter(o => o.key !== racerKey).sort((a, b) => b.pos - a.pos)[0];
           if (leader && leader.pos >= racer.pos + 5) {
-            this.doMainAlt(pid, { targetId: leader.playerId });
+            this.doMainAlt(pid, { targetId: leader.key });
             return;
           }
         }

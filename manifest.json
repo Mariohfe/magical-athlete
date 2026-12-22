@@ -1,0 +1,10 @@
+{
+  "name": "搞怪運動會 Magical Athlete",
+  "short_name": "搞怪運動會",
+  "description": "36 位奇葩選手 × 手機掃 QR Code 多人即時聯機派對賽跑桌遊",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#FFF5E4",
+  "theme_color": "#E53935",
+  "orientation": "portrait"
+}

@@ -1,5 +1,5 @@
-// 搞怪運動會 Magical Athlete — Zero-Backend Multiplayer via MQTT over TLS WebSocket
-// Works reliably across mobile 4G/5G CGNAT, Wi-Fi, iOS Safari, Android Chrome, and GitHub Pages!
+// 搞怪運動會 Magical Athlete — Zero-Backend Multiplayer via MQTT over TLS WebSocket v2
+// Supports Party Emotes, Live Latency Ping, Auto-Reconnect Session, and Mobile 4G/5G NAT Bypass
 
 (function () {
   const BROKERS = [
@@ -8,6 +8,7 @@
   ];
 
   const TOPIC_ROOT = 'ma25/v2/';
+  const SESSION_KEY = 'ma25_last_session';
 
   function generateRoomCode() {
     const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -19,11 +20,13 @@
   }
 
   class NetworkManager {
-    constructor({ onState, onClientJoin, onClientLeave, onClientAction, onStatus, onError }) {
+    constructor({ onState, onClientJoin, onClientLeave, onClientAction, onEmote, onConnState, onStatus, onError }) {
       this.onState = onState || (() => {});
       this.onClientJoin = onClientJoin || (() => {});
       this.onClientLeave = onClientLeave || (() => {});
       this.onClientAction = onClientAction || (() => {});
+      this.onEmote = onEmote || (() => {});
+      this.onConnState = onConnState || (() => {});
       this.onStatus = onStatus || (() => {});
       this.onError = onError || (() => {});
 
@@ -32,26 +35,45 @@
       this.roomCode = null;
       this.brokerIdx = 0;
       this.myId = this.loadOrCreatePlayerId();
-      this.knownClients = new Set(); // host: set of client playerIds
+      this.knownClients = new Set();
       this.retryTimer = null;
+      this.pingTimer = null;
       this.lastGetStateFn = null;
       this._visHandler = null;
     }
 
     loadOrCreatePlayerId() {
-      let id = sessionStorage.getItem('ma_player_id');
+      let id = localStorage.getItem('ma_player_id');
       if (!id) {
         id = 'p_' + Math.random().toString(36).slice(2, 10);
-        sessionStorage.setItem('ma_player_id', id);
+        localStorage.setItem('ma_player_id', id);
       }
       return id;
     }
 
+    static saveSession(info) {
+      try {
+        localStorage.setItem(SESSION_KEY, JSON.stringify({ ...info, ts: Date.now() }));
+      } catch (_) {}
+    }
+
+    static loadSession() {
+      try {
+        const raw = localStorage.getItem(SESSION_KEY);
+        if (!raw) return null;
+        const data = JSON.parse(raw);
+        if (!data || !data.roomCode || Date.now() - data.ts > 2 * 60 * 60 * 1000) return null;
+        return data;
+      } catch (_) { return null; }
+    }
+
+    static clearSession() {
+      try { localStorage.removeItem(SESSION_KEY); } catch (_) {}
+    }
+
     destroy() {
-      if (this.retryTimer) {
-        clearInterval(this.retryTimer);
-        this.retryTimer = null;
-      }
+      if (this.retryTimer) { clearInterval(this.retryTimer); this.retryTimer = null; }
+      if (this.pingTimer) { clearInterval(this.pingTimer); this.pingTimer = null; }
       if (this._visHandler) {
         document.removeEventListener('visibilitychange', this._visHandler);
         this._visHandler = null;
@@ -64,6 +86,7 @@
       this.role = null;
       this.roomCode = null;
       this.lastGetStateFn = null;
+      this.onConnState({ state: 'offline', latencyMs: null, brokerName: '' });
     }
 
     connectBroker(startIdx = 0) {
@@ -80,6 +103,7 @@
           }
           const broker = BROKERS[idx];
           this.onStatus(`正在連接伺服器 (${broker.name})...`);
+          this.onConnState({ state: 'reconnecting', latencyMs: null, brokerName: broker.name });
 
           const clientId = 'ma25_' + this.myId + '_' + Math.random().toString(36).slice(2, 6);
           const c = mqtt.connect(broker.url, {
@@ -105,8 +129,15 @@
               clearTimeout(timer);
               this.brokerIdx = idx;
               this.client = c;
+              this.onConnState({ state: 'online', latencyMs: null, brokerName: broker.name });
               resolve(c);
+            } else {
+              this.onConnState({ state: 'online', latencyMs: null, brokerName: broker.name });
             }
+          });
+
+          c.on('offline', () => {
+            if (settled) this.onConnState({ state: 'reconnecting', latencyMs: null, brokerName: broker.name });
           });
 
           c.on('error', () => {
@@ -125,6 +156,20 @@
 
     topicIn(code) { return `${TOPIC_ROOT}${code}/in`; }
     topicOut(code, pid) { return `${TOPIC_ROOT}${code}/out/${pid}`; }
+    topicEmote(code) { return `${TOPIC_ROOT}${code}/emote`; }
+    topicPing(code, pid) { return `${TOPIC_ROOT}${code}/ping/${pid}`; }
+
+    startLatencyPing(c, code) {
+      const pTopic = this.topicPing(code, this.myId);
+      c.subscribe(pTopic, { qos: 0 });
+      const sendPing = () => {
+        if (this.client && this.client.connected) {
+          this.client.publish(pTopic, JSON.stringify({ t: Date.now() }), { qos: 0 });
+        }
+      };
+      sendPing();
+      this.pingTimer = setInterval(sendPing, 10000);
+    }
 
     async createHostRoom(customCode) {
       this.destroy();
@@ -134,14 +179,34 @@
 
       const c = await this.connectBroker(0);
       const inTopic = this.topicIn(code);
+      const emoteTopic = this.topicEmote(code);
+      const pingTopic = this.topicPing(code, this.myId);
 
-      c.subscribe(inTopic, { qos: 0 });
+      c.subscribe([inTopic, emoteTopic], { qos: 0 });
+      this.startLatencyPing(c, code);
+
       c.on('reconnect', () => {
-        c.subscribe(inTopic, { qos: 0 });
+        c.subscribe([inTopic, emoteTopic, pingTopic], { qos: 0 });
         if (this.lastGetStateFn) this.broadcastState(this.lastGetStateFn);
       });
 
       c.on('message', (topic, payload) => {
+        if (topic === pingTopic) {
+          try {
+            const d = JSON.parse(payload.toString());
+            if (d && d.t) {
+              this.onConnState({ state: 'online', latencyMs: Math.max(1, Date.now() - d.t), brokerName: BROKERS[this.brokerIdx].name });
+            }
+          } catch (_) {}
+          return;
+        }
+        if (topic === emoteTopic) {
+          try {
+            const em = JSON.parse(payload.toString());
+            if (em && em.emoji) this.onEmote(em);
+          } catch (_) {}
+          return;
+        }
         if (topic !== inTopic) return;
         let msg;
         try { msg = JSON.parse(payload.toString()); } catch (_) { return; }
@@ -150,7 +215,6 @@
         if (msg.type === 'HELLO' && msg.playerId) {
           this.knownClients.add(msg.playerId);
           this.onClientJoin({ id: msg.playerId, name: msg.name, color: msg.color });
-          // Immediately send current state directly to this client
           if (this.lastGetStateFn) {
             this.sendStateToClient(msg.playerId, this.lastGetStateFn(msg.playerId));
           }
@@ -182,15 +246,15 @@
     async joinRoom(code, playerName, playerColor, preferredBrokerIdx = 0) {
       this.destroy();
       const cleanCode = code.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
-      if (!cleanCode) {
-        throw new Error('請輸入有效的 4 位房號');
-      }
+      if (!cleanCode) throw new Error('請輸入有效的 4 位房號');
       this.role = 'client';
       this.roomCode = cleanCode;
 
       const c = await this.connectBroker(preferredBrokerIdx);
       const inTopic = this.topicIn(cleanCode);
       const myOutTopic = this.topicOut(cleanCode, this.myId);
+      const emoteTopic = this.topicEmote(cleanCode);
+      const pingTopic = this.topicPing(cleanCode, this.myId);
 
       const helloPayload = JSON.stringify({
         type: 'HELLO',
@@ -209,17 +273,13 @@
           }
         };
 
-        c.subscribe(myOutTopic, { qos: 0 }, () => {
+        c.subscribe([myOutTopic, emoteTopic], { qos: 0 }, () => {
           sendHello();
         });
+        this.startLatencyPing(c, cleanCode);
 
-        // Retry HELLO every 1.5s until host replies (up to 15s)
         this.retryTimer = setInterval(() => {
-          if (joined) {
-            clearInterval(this.retryTimer);
-            this.retryTimer = null;
-            return;
-          }
+          if (joined) { clearInterval(this.retryTimer); this.retryTimer = null; return; }
           attempts++;
           if (attempts >= 10) {
             clearInterval(this.retryTimer);
@@ -231,16 +291,35 @@
         }, 1500);
 
         c.on('message', (topic, payload) => {
+          if (topic === pingTopic) {
+            try {
+              const d = JSON.parse(payload.toString());
+              if (d && d.t) {
+                this.onConnState({ state: 'online', latencyMs: Math.max(1, Date.now() - d.t), brokerName: BROKERS[this.brokerIdx].name });
+              }
+            } catch (_) {}
+            return;
+          }
+          if (topic === emoteTopic) {
+            try {
+              const em = JSON.parse(payload.toString());
+              if (em && em.emoji) this.onEmote(em);
+            } catch (_) {}
+            return;
+          }
           if (topic !== myOutTopic) return;
           let msg;
           try { msg = JSON.parse(payload.toString()); } catch (_) { return; }
           if (msg && msg.type === 'STATE' && msg.state) {
             if (!joined) {
               joined = true;
-              if (this.retryTimer) {
-                clearInterval(this.retryTimer);
-                this.retryTimer = null;
-              }
+              if (this.retryTimer) { clearInterval(this.retryTimer); this.retryTimer = null; }
+              NetworkManager.saveSession({
+                roomCode: cleanCode,
+                brokerIdx: this.brokerIdx,
+                name: playerName,
+                color: playerColor
+              });
               this.onStatus(`已成功加入房間 ${cleanCode}！`);
               resolve(cleanCode);
             }
@@ -249,14 +328,14 @@
         });
 
         c.on('reconnect', () => {
-          c.subscribe(myOutTopic, { qos: 0 }, () => {
+          c.subscribe([myOutTopic, emoteTopic, pingTopic], { qos: 0 }, () => {
             c.publish(inTopic, JSON.stringify({ type: 'SYNC_REQ', playerId: this.myId }), { qos: 0 });
           });
         });
 
         this._visHandler = () => {
           if (document.visibilityState === 'visible' && this.client && this.client.connected) {
-            this.client.publish(inTopic, JSON.stringify({ type: 'SYNC_REQ', playerId: this.myId }), { qos: 0 });
+            c.publish(inTopic, JSON.stringify({ type: 'SYNC_REQ', playerId: this.myId }), { qos: 0 });
           }
         };
         document.addEventListener('visibilitychange', this._visHandler);
@@ -290,6 +369,16 @@
           { qos: 0 }
         );
       }
+    }
+
+    sendEmote(emoji, senderName) {
+      if (!this.roomCode || !this.client || !this.client.connected) return false;
+      this.client.publish(
+        this.topicEmote(this.roomCode),
+        JSON.stringify({ emoji, senderName, ts: Date.now() }),
+        { qos: 0 }
+      );
+      return true;
     }
 
     getJoinUrl() {

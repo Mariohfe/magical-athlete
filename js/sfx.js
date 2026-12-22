@@ -36,7 +36,15 @@
   window.MA_SFX = {
     isMuted: () => muted,
     toggleMute: () => { muted = !muted; return muted; },
-    click: () => tone(520, 0.06, 'sine', 0.1),
+    click: () => tone(520, 0.055, 'sine', 0.1),
+    yourTurn: () => {
+      tone(587, 0.09, 'sine', 0.14, 0);
+      tone(880, 0.14, 'triangle', 0.15, 0.08);
+    },
+    emote: () => {
+      tone(700, 0.06, 'sine', 0.08, 0);
+      tone(950, 0.08, 'sine', 0.08, 0.05);
+    },
     dice: () => {
       [260, 340, 420, 560, 680].forEach((f, i) => tone(f, 0.05, 'square', 0.07, i * 0.045));
     },
