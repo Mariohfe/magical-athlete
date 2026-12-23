@@ -4,6 +4,7 @@
 
 (function () {
   const MAX_CHAIN = 14;
+  const MAX_TURNS_PER_PLAYER = 30;
 
   function shuffle(arr) {
     const a = arr.slice();
@@ -699,6 +700,9 @@
       this.state.eliminatedOrder = [];
       this.state.nextTurnOverride = null;
       this.state.beforeRaceQueue = [];
+      this.state.maxTurnsPerPlayer = MAX_TURNS_PER_PLAYER;
+      this.state.raceTurnsByPlayer = {};
+      this.state.players.forEach(p => { this.state.raceTurnsByPlayer[p.id] = 0; });
 
       const revealStr = racers.map(r => {
         const p = this.getPlayer(r.playerId);
@@ -839,9 +843,13 @@
       if (this.checkRaceEnd()) return;
 
       let guard = 0;
-      while (guard < 12) {
+      const maxTurns = this.state.maxTurnsPerPlayer || MAX_TURNS_PER_PLAYER;
+      const turnsMap = this.state.raceTurnsByPlayer || {};
+      const enforceTurnCap = !this.isBossMode();
+      while (guard < this.state.turnOrder.length + 4) {
         const r = this.getCurrentRacer();
-        if (r && !r.eliminated && r.finishedRank === null) break;
+        const underCap = !enforceTurnCap || (r && (turnsMap[r.playerId] || 0) < maxTurns);
+        if (r && !r.eliminated && r.finishedRank === null && underCap) break;
         this.state.currentTurnIdx = (this.state.currentTurnIdx + 1) % this.state.turnOrder.length;
         guard++;
       }
@@ -1636,9 +1644,14 @@
     }
 
     finishTurn(racerKey) {
+      const racer = this.getRacer(racerKey);
+      if (!this.isBossMode() && racer) {
+        if (!this.state.raceTurnsByPlayer) this.state.raceTurnsByPlayer = {};
+        this.state.raceTurnsByPlayer[racer.playerId] = (this.state.raceTurnsByPlayer[racer.playerId] || 0) + 1;
+      }
+
       if (this.checkRaceEnd() || this.state.phase !== 'RACE') return;
 
-      const racer = this.getRacer(racerKey);
       if (racer && !racer.eliminated && racer.finishedRank === null) {
         if (Math.abs(racer.pos - racer.turnStartPos) <= 1) {
           this.getActiveRacers().forEach(h => {
@@ -1655,9 +1668,13 @@
       if (this.checkRaceEnd() || this.state.phase !== 'RACE') return;
 
       if (this.state.nextTurnOverride) {
-        const idx = this.state.turnOrder.indexOf(this.state.nextTurnOverride);
+        const overrideKey = this.state.nextTurnOverride;
+        const idx = this.state.turnOrder.indexOf(overrideKey);
         this.state.nextTurnOverride = null;
-        if (idx !== -1) {
+        const ovRacer = this.getRacer(overrideKey);
+        const maxTurns = this.state.maxTurnsPerPlayer || MAX_TURNS_PER_PLAYER;
+        const ovTurns = (this.state.raceTurnsByPlayer && ovRacer) ? (this.state.raceTurnsByPlayer[ovRacer.playerId] || 0) : 0;
+        if (idx !== -1 && (this.isBossMode() || ovTurns < maxTurns)) {
           this.state.currentTurnIdx = idx;
           this.startTurn();
           return;
@@ -1683,10 +1700,49 @@
         this.concludeRace();
         return true;
       }
+
+      // Anti-stall: max 30 turns per player per race (rank remaining by space position)
+      const maxTurns = this.state.maxTurnsPerPlayer || MAX_TURNS_PER_PLAYER;
+      const turnsMap = this.state.raceTurnsByPlayer || {};
+      const anyRemainingTurns = active.some(r => (turnsMap[r.playerId] || 0) < maxTurns);
+      if (!anyRemainingTurns && active.length > 0) {
+        this.concludeRaceByPosition();
+        return true;
+      }
       return false;
     }
 
-    concludeRace() {
+    concludeRaceByPosition() {
+      const maxTurns = this.state.maxTurnsPerPlayer || MAX_TURNS_PER_PLAYER;
+      this.addLog(`⏱️ 本場已達每人 ${maxTurns} 回合上限！依目前所在格數判定名次！`, '⏱️', 'finish');
+      const remaining = this.getActiveRacers().slice().sort((a, b) => {
+        if (b.pos !== a.pos) return b.pos - a.pos;
+        return this.state.turnOrder.indexOf(a.key) - this.state.turnOrder.indexOf(b.key);
+      });
+
+      for (const r of remaining) {
+        if (this.state.finishOrder.length >= 2) break;
+        const rank = this.state.finishOrder.length + 1;
+        r.finishedRank = rank;
+        this.state.finishOrder.push(r.key);
+        const medal = rank === 1 ? '🥇 第 1 名' : '🥈 第 2 名';
+        this.addLog(`📏 ${this.labelOf(r)} 位於第 ${r.pos} 格，獲判 ${medal}！`, rank === 1 ? '🥇' : '🥈', 'finish');
+
+        if (rank === 1) {
+          const mm = remaining.find(x => x.finishedRank === null && this.getEffectivePower(x) === 'mastermind' && x.mastermindTarget === r.key);
+          if (mm && this.state.finishOrder.length < 2) {
+            mm.finishedRank = 2;
+            this.state.finishOrder.push(mm.key);
+            this.getPlayer(mm.playerId).stats.powers++;
+            this.addLog(`🧠 幕後黑手 (${this.labelOf(mm)}) 神準猜中冠軍，直接拿下 🥈 第 2 名！`, '🧠', 'finish');
+          }
+        }
+      }
+
+      this.concludeRace({ timedOut: true });
+    }
+
+    concludeRace(opts = {}) {
       const raceCfg = window.MA_RACES[this.state.raceIndex];
       const firstKey = this.state.finishOrder[0] || null;
       const secondKey = this.state.finishOrder[1] || null;
@@ -1729,7 +1785,8 @@
         secondPlayerId: r2 ? r2.playerId : null,
         goldPts: raceCfg.gold,
         silverPts: raceCfg.silver,
-        sweepTeamId
+        sweepTeamId,
+        timedOut: !!opts.timedOut
       };
 
       // Next race starter = player of farthest behind or first eliminated racer

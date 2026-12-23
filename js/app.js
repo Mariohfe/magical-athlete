@@ -1600,10 +1600,18 @@
           <span class="track-badge ${st.trackId === 'wild' ? 'track-wild' : 'track-mild'}">
             ${isBossMode ? `👹 BOSS 討伐戰・${track.name}` : `第 ${raceCfg.raceNum}/${st.totalRaces} 場・${track.name}`}
           </span>
-          <div style="display:flex;align-items:center;gap:6px;">
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:flex-end;">
             ${isBossMode
               ? `<span style="font-weight:900;font-size:0.82rem;color:#B71C1C;">⚔️${st.bossState.teamLaps}/${st.bossState.teamTargetLaps}圈 vs 👹${st.bossState.bossLaps}/${st.bossState.bossTargetLaps}圈</span>`
-              : `<span style="font-weight:900;font-size:0.84rem;">🥇+${raceCfg.gold} 🥈+${raceCfg.silver}</span>`}
+              : (() => {
+                  const maxT = st.maxTurnsPerPlayer || 30;
+                  const curT = Math.min(maxT, ((st.raceTurnsByPlayer && st.raceTurnsByPlayer[currentPlayer.id]) || 0) + 1);
+                  const warn = curT >= 25;
+                  return `
+                    <span class="badge" style="background:${warn ? '#FFCDD2' : '#FFF8E1'};color:${warn ? '#B71C1C' : '#333'};font-size:0.74rem;" title="防卡關機制：每人每場最多 ${maxT} 回合，超時依格數排位">⏱️ 回合 ${curT}/${maxT}</span>
+                    <span style="font-weight:900;font-size:0.84rem;">🥇+${raceCfg.gold} 🥈+${raceCfg.silver}</span>
+                  `;
+                })()}
             ${isHostUser() ? `<button class="btn btn-sm" id="btn-host-ctrl" style="padding:4px 8px;font-size:0.75rem;">⚙️ 管理</button>` : ''}
           </div>
         </div>
@@ -1900,6 +1908,7 @@
         <h1>第 ${sum.raceNum} 場比賽結束！</h1>
         <p>${p1 ? `🥇 ${escapeHtml(p1.name)} (${window.MA_RACER_MAP[r1.racerId].name}) +${sum.goldPts}分` : ''}
            ${p2 ? ` ｜ 🥈 ${escapeHtml(p2.name)} (${window.MA_RACER_MAP[r2.racerId].name}) +${sum.silverPts}分` : ''}</p>
+        ${sum.timedOut ? `<div class="badge mt-2" style="background:#FFF3E0;color:#E65100;font-size:0.86rem;">⏱️ 已達每人 30 回合上限 — 依目前所在格數判定名次！</div>` : ''}
         ${sweepTeam ? `<div class="badge mt-2" style="font-size:0.9rem;">🔥 ${sweepTeam.badge} ${escapeHtml(sweepTeam.name)} 完美包辦金銀！額外 +2 團隊分！</div>` : ''}
       </div>
 
@@ -1946,7 +1955,7 @@
     if (isBossMode) {
       const bs = st.bossState;
       const bossDef = window.MA_BOSSES[bs.preset] || window.MA_BOSSES.elephant;
-      const teamWon = bs.winner === 'team';
+      const teamWon = bs.winner === 'challengers' || bs.winner === 'team';
       const sorted = st.players.slice().sort((a, b) => (b.stats?.lapsCompleted || 0) - (a.stats?.lapsCompleted || 0));
       const heroBg = teamWon
         ? 'linear-gradient(135deg,#1565C0,#2E7D32)'
@@ -2256,7 +2265,7 @@
         <p><b>1. 蛇形選秀：</b>每位玩家輪流招募 4 名奇葩運動員（2 人雙角模式則招募 8 名）。</p>
         <p><b>2. 四場比賽：</b>依序在 <b>溫和賽道</b> 與 <b>瘋狂賽道</b> 交替進行（亦可在大廳自訂全瘋狂賽道），越後面分數越高（🥇 3/4/5/6分，🥈 1/2/3/4分）。</p>
         <p><b>3. 秘密派兵：</b>每場開始前同時秘密派出選手，每位選手整局只能出賽一次！</p>
-        <p><b>4. 混亂開跑：</b>輪流擲骰發動超破壞平衡的角色能力！只要第 2 名衝過第 30 格，該場立刻結束。</p>
+        <p><b>4. 混亂開跑：</b>輪流擲骰發動超破壞平衡的角色能力！只要第 2 名衝過第 30 格即結束；為防卡關，一般／組隊模式<b>每場每人最多 30 回合</b>，滿回合依所在格數排位（BOSS 模式除外）。</p>
         <p><b>5. 貼心聚會功能：</b>右下角可發送飄屏表情、點賽道棋子/機關格可看說明、房主可開 <b>📺 大螢幕模式</b> 或按 <b>⚙️ 管理</b> 防止朋友斷線卡關！</p>
       </div>
     `);
